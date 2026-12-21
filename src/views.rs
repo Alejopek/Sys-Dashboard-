@@ -106,7 +106,7 @@ impl App {
             &format!(
                 "{brand}  ·  {} lógicos  ·  {} físicos",
                 cpus.len(),
-                System::physical_core_count().unwrap_or(0)
+                self.physical_cores
             ),
         );
         let temp = |keys: &[&str]| {
@@ -119,7 +119,7 @@ impl App {
         let cpu_temp = temp(&["cpu", "package id", "tctl", "tdie", "coretemp"]);
         let gpu_temp = temp(&["gpu", "amdgpu"]);
         let gpu = self.gpu_samples.iter().find_map(|g| g.usage);
-        let load = System::load_average().ok();
+        let load = &self.load;
         let cpu = self.sample.cpu;
         let mut total = stat(
             "CPU total",
@@ -135,7 +135,7 @@ impl App {
             Icon::Gpu,
             purple(),
             gpu.map_or("N/D".into(), |v| format!("{v:.1}%")),
-            gpu_temp.map_or("Temperatura N/D".into(), |t| format!("{t:.0} °C")),
+            gpu_temp.map_or("Temperatura N/D".into(), settings::temperature),
             gpu.map_or(-1., |g| g / 100.),
         );
         if gpu.is_some() {
@@ -164,7 +164,7 @@ impl App {
                     "Temperatura",
                     Icon::Temperature,
                     amber(),
-                    cpu_temp.map_or("N/D".into(), |t| format!("{t:.0} °C")),
+                    cpu_temp.map_or("N/D".into(), settings::temperature),
                     "Sensor de CPU".into(),
                     -1.,
                 ),

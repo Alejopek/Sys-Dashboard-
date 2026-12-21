@@ -88,6 +88,9 @@ pub struct Indicator {
 }
 impl Indicator {
     fn position(&mut self, ui: &egui::Ui, target: f32) -> liquid::Tab {
+        if settings::current().reduce {
+            self.started = None;
+        }
         let Some(start) = self.started else {
             self.target = target;
             self.from = target;
@@ -123,14 +126,7 @@ fn links(
 ) -> liquid::Tab {
     let compact = open < 0.48;
     let p = ui.painter().clone();
-    let rows = [
-        (Page::General, Icon::Dashboard, "General"),
-        (Page::Cpu, Icon::Cpu, "CPU"),
-        (Page::Memory, Icon::Memory, "Memoria"),
-        (Page::Network, Icon::Network, "Red"),
-        (Page::Processes, Icon::Processes, "Procesos"),
-    ]
-    .map(|(page, kind, label)| {
+    let rows = settings::PAGES.map(|(page, kind, label)| {
         if page == Page::Processes {
             ui.add_space(10.);
         }
@@ -183,7 +179,7 @@ fn links(
     indicator.position(ui, target)
 }
 
-fn squash(t: f32) -> (f32, Vec2) {
+pub fn squash(t: f32) -> (f32, Vec2) {
     let k = t.min(1. - t);
     let stretch = ((k - 0.16) / 0.34).clamp(0., 1.);
     let squash = (std::f32::consts::PI * (k / 0.16).min(1.)).sin().max(0.);
@@ -222,7 +218,11 @@ impl App {
                     self.error = Some(e.to_string());
                 }
             }
-            let t = ui.ctx().animate_bool_with_time(resp.id, self.sound, 0.35);
+            let t = if self.prefs.reduce {
+                self.sound as u8 as f32
+            } else {
+                ui.ctx().animate_bool_with_time(resp.id, self.sound, 0.35)
+            };
             let c = r.right_center() - Vec2::new(30. - 6. * open, 0.);
             let (shift, size) = squash(t);
             p.rect_filled(
@@ -254,6 +254,7 @@ impl App {
             }
             ui.add_space(if compact { 23. } else { 6. });
             self.theme_control(ui, open);
+            self.settings_button(ui, open);
         });
         tab
     }

@@ -19,6 +19,9 @@ impl SidebarMotion {
 
     pub fn advance(&mut self, now: f64, collapsed: bool) -> (f32, f32) {
         let target = if collapsed { 0. } else { 1. };
+        if settings::current().reduce {
+            *self = Self::default();
+        }
         let Some(last) = self.last.replace(now) else {
             self.position = target;
             return (target, 0.);
@@ -242,12 +245,16 @@ pub fn resource_selector(ui: &mut egui::Ui, memory: &mut bool) {
     }
     let p = ui.painter();
     p.rect_filled(r, 16., with_alpha(secondary(), 18));
-    let t = ui.ctx().animate_bool_with_time_and_easing(
-        response.id,
-        *memory,
-        0.32,
-        egui::emath::easing::cubic_in_out,
-    );
+    let t = if settings::current().reduce {
+        *memory as u8 as f32
+    } else {
+        ui.ctx().animate_bool_with_time_and_easing(
+            response.id,
+            *memory,
+            0.32,
+            egui::emath::easing::cubic_in_out,
+        )
+    };
     let stretch = 4. * t * (1. - t);
     let center = r.left_center() + Vec2::new(29. + 58. * t, 0.);
     p.rect_filled(

@@ -88,22 +88,30 @@ impl App {
             p.add(mesh);
         }
         if resp.clicked() {
-            self.light = !self.light;
-            if let Err(err) = self.db.execute(
-                "INSERT OR REPLACE INTO settings(key,value) VALUES('light',?1)",
-                [self.light],
-            ) {
-                self.error = Some(err.to_string());
-            }
-            ui.ctx().with_plugin::<Ink, _>(|ink| {
+            self.set_light(ui.ctx(), !self.light, center);
+        }
+    }
+    pub fn set_light(&mut self, ctx: &egui::Context, light: bool, center: Pos2) {
+        if self.light == light {
+            return;
+        }
+        self.light = light;
+        if let Err(err) = self.db.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('light',?1)",
+            [self.light],
+        ) {
+            self.error = Some(err.to_string());
+        }
+        if !self.prefs.reduce {
+            ctx.with_plugin::<Ink, _>(|ink| {
                 *ink = Ink {
                     origin: Some(center),
                     ..Default::default()
                 };
             });
-            self.theme_pending = true;
-            ui.ctx().request_repaint();
         }
+        self.theme_pending = true;
+        ctx.request_repaint();
     }
 }
 

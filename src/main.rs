@@ -1,5 +1,6 @@
 mod feedback;
 mod liquid;
+mod settings;
 mod theme;
 mod views;
 use chrono::{Datelike, Timelike};
@@ -194,6 +195,7 @@ enum ProcessSort {
 }
 #[derive(Clone)]
 struct ProcessRow {
+    started: u64,
     pid: u32,
     name: String,
     executable: String,
@@ -223,6 +225,16 @@ struct Sample {
     up: u64,
 }
 struct App {
+    prefs: settings::Preferences,
+    panel: settings::Panel,
+    paused: bool,
+    suspended: bool,
+    battery: (Option<u8>, bool),
+    load: Option<sysinfo::LoadAvg>,
+    physical_cores: usize,
+    ping_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    confirm: Option<(u32, u64, Instant)>,
+    sample_times: VecDeque<Instant>,
     light: bool,
     theme_pending: bool,
     scheme: Palette,
@@ -276,6 +288,33 @@ struct App {
 }
 
 impl App {
+    #[cfg(test)]
+    fn open_database() -> Connection {
+        Connection::open_in_memory().unwrap()
+    }
+    #[cfg(not(test))]
+    fn open_database() -> Connection {
+        let db_path = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("sys-dashboard");
+        let _ = std::fs::create_dir_all(&db_path);
+        let database_file = db_path.join("database.sqlite");
+        if !database_file.exists() {
+            if let Some(config) = dirs::config_dir() {
+                for legacy in [
+                    config.join("dashboard/database.sqlite"),
+                    config.join("Sys Dashboard/database.sqlite"),
+                ] {
+                    if legacy.exists() {
+                        let _ = std::fs::copy(legacy, &database_file);
+                        break;
+                    }
+                }
+            }
+        }
+        Connection::open(&database_file)
+            .unwrap_or_else(|_| Connection::open_in_memory().expect("SQLite en memoria"))
+    }
     fn new(ctx: &egui::Context) -> Self {
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
@@ -320,26 +359,7 @@ impl App {
             .unwrap_or_else(|_| Components::new().expect("Sensores"));
         let users =
             Users::new_with_refreshed_list().unwrap_or_else(|_| Users::new().expect("Usuarios"));
-        let db_path = dirs::data_local_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("sys-dashboard");
-        let _ = std::fs::create_dir_all(&db_path);
-        let database_file = db_path.join("database.sqlite");
-        if !database_file.exists() {
-            if let Some(config) = dirs::config_dir() {
-                for legacy in [
-                    config.join("dashboard/database.sqlite"),
-                    config.join("Sys Dashboard/database.sqlite"),
-                ] {
-                    if legacy.exists() {
-                        let _ = std::fs::copy(legacy, &database_file);
-                        break;
-                    }
-                }
-            }
-        }
-        let db = Connection::open(&database_file)
-            .unwrap_or_else(|_| Connection::open_in_memory().expect("SQLite en memoria"));
+        let db = Self::open_database();
         let _ = db.execute_batch("CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY AUTOINCREMENT, cpu REAL, ram REAL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)");
         let _ = db.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
@@ -365,13 +385,32 @@ impl App {
             .unwrap_or_default();
         let history = history.into_iter().rev().collect();
         let (ping_tx, ping_rx) = mpsc::channel();
+        let prefs = settings::Preferences::load(&db);
+        let ping_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let enabled = std::sync::Arc::downgrade(&ping_enabled);
         std::thread::spawn(move || {
             loop {
-                let _ = ping_tx.send(ping_stats());
+                let Some(flag) = enabled.upgrade() else { break };
+                if flag.load(std::sync::atomic::Ordering::Relaxed)
+                    && ping_tx.send(ping_stats()).is_err()
+                {
+                    break;
+                }
+                drop(flag);
                 std::thread::sleep(Duration::from_secs(5));
             }
         });
         Self {
+            prefs,
+            panel: Default::default(),
+            paused: false,
+            suspended: false,
+            battery: (None, false),
+            load: None,
+            physical_cores: System::physical_core_count().unwrap_or(0),
+            ping_enabled,
+            confirm: None,
+            sample_times: Default::default(),
             light,
             theme_pending: false,
             scheme,
@@ -407,7 +446,7 @@ impl App {
             last_saved: Instant::now(),
             memory_view: false,
             error: None,
-            page: Page::General,
+            page: settings::PAGES[prefs.start].0,
             sidebar_collapsed: None,
             logo: liquid::load_logo(ctx),
             cpu_history_detail: VecDeque::new(),
@@ -431,6 +470,8 @@ impl App {
         }
     }
     fn refresh(&mut self) {
+        self.battery = battery_info();
+        self.load = System::load_average().ok();
         while let Ok((ping, jitter)) = self.ping_rx.try_recv() {
             self.ping_ms = ping;
             self.jitter_ms = jitter;
@@ -491,18 +532,22 @@ impl App {
                     .map(|u| u.name().to_owned())
                     .unwrap_or_else(|| "desconocido".into());
                 ProcessRow {
+                    started: p.start_time(),
                     pid: pid.as_u32(),
                     name: process_program(p),
                     executable: p
                         .exe()
                         .map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or_default(),
-                    command: p
-                        .cmd()
-                        .iter()
-                        .map(|arg| arg.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    command: if self.prefs.private {
+                        String::new()
+                    } else {
+                        p.cmd()
+                            .iter()
+                            .map(|arg| arg.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    },
                     owner,
                     parent: p.parent().map(|parent| parent.as_u32()),
                     threads: p.tasks().map(|tasks| tasks.len()).unwrap_or(1).max(1),
@@ -634,7 +679,11 @@ impl App {
                         .size(24.)
                         .strong(),
                 );
-                ui.label(egui::RichText::new(subtitle).color(muted()).size(12.));
+                if settings::paused() {
+                    ui.colored_label(amber(), "En pausa  ·  Ctrl + P");
+                } else {
+                    ui.label(egui::RichText::new(subtitle).color(muted()).size(12.));
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 clock_widget(ui);
@@ -656,7 +705,11 @@ impl App {
                 ui.add_sized(
                     [(ui.available_width() - 440.).clamp(155., 300.), 40.],
                     egui::TextEdit::singleline(&mut self.process_filter)
-                        .hint_text("Buscar PID, programa, comando o usuario")
+                        .hint_text(if self.prefs.private {
+                            "Buscar PID, programa o usuario"
+                        } else {
+                            "Buscar PID, programa, comando o usuario"
+                        })
                         .align(egui::Align2::LEFT_CENTER)
                         .frame(
                             egui::Frame::new()
@@ -676,6 +729,9 @@ impl App {
                     (ProcessSort::Threads, "Hilos"),
                     (ProcessSort::Owner, "Usuario"),
                 ] {
+                    if self.prefs.private && sort == ProcessSort::Arguments {
+                        continue;
+                    }
                     let selected = self.process_sort == sort;
                     if ui
                         .add(
@@ -793,6 +849,7 @@ impl App {
                     self.process_history.get(&row.pid),
                 ) {
                     self.selected_process = Some(row.pid);
+                    self.confirm = None;
                     self.process_drawer_open = true;
                     self.drawer_opened_at = Some(Instant::now());
                 }
@@ -832,17 +889,45 @@ impl eframe::App for App {
             }
         }
 
-        let refresh_interval = Duration::from_secs(1);
-        if self.last_tick.elapsed() >= refresh_interval {
+        self.settings_shortcuts(&ctx);
+        self.suspended = self.paused
+            || (self.prefs.auto_pause
+                && ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false)));
+        self.ping_enabled
+            .store(!self.suspended, std::sync::atomic::Ordering::Relaxed);
+        let interval = Duration::from_millis(self.prefs.interval());
+        if self.sample_times.is_empty() || (!self.suspended && self.last_tick.elapsed() >= interval)
+        {
             self.refresh();
             self.last_tick = Instant::now();
+            self.sample_times.push_back(self.last_tick);
+            if self.sample_times.len() > 120 {
+                self.sample_times.pop_front();
+            }
+            settings::record_times(&self.sample_times);
         }
-        ctx.request_repaint_after(Duration::from_millis(200));
+        settings::activate(self.prefs, self.suspended);
+        ctx.request_repaint_after(if self.suspended {
+            Duration::from_secs(1)
+        } else {
+            interval
+                .saturating_sub(self.last_tick.elapsed())
+                .min(Duration::from_millis(500))
+        });
         let viewport = ui.max_rect();
         ui.painter().rect_filled(
             viewport,
             0.,
-            with_alpha(primary(), if theme::light() { 208 } else { 130 }),
+            with_alpha(
+                primary(),
+                if self.prefs.opaque {
+                    255
+                } else if theme::light() {
+                    208
+                } else {
+                    130
+                },
+            ),
         );
         let collapsed = self.sidebar_collapsed.unwrap_or(viewport.width() < 960.);
         let (position, velocity) = self
@@ -891,7 +976,11 @@ impl eframe::App for App {
                     }
                     self.entered = Some((self.page, Instant::now()));
                 }
-                let age = self.entered.unwrap().1.elapsed().as_secs_f32();
+                let age = if self.prefs.reduce {
+                    1.
+                } else {
+                    self.entered.unwrap().1.elapsed().as_secs_f32()
+                };
                 ctx.data_mut(|d| d.insert_temp(egui::Id::unique("page-age"), age));
                 if age < 0.85 {
                     ctx.request_repaint();
@@ -921,9 +1010,11 @@ impl eframe::App for App {
                                                 .strong(),
                                         );
                                         ui.label(
-                                            egui::RichText::new(
-                                                "Actividad del sistema en tiempo real",
-                                            )
+                                            egui::RichText::new(if self.suspended {
+                                                "En pausa  ·  Ctrl + P"
+                                            } else {
+                                                "Actividad del sistema en tiempo real"
+                                            })
                                             .color(muted())
                                             .size(11.),
                                         );
@@ -964,7 +1055,14 @@ impl eframe::App for App {
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            ui.colored_label(teal(), "En vivo");
+                                                            ui.colored_label(
+                                                                teal(),
+                                                                if self.suspended {
+                                                                    "En pausa"
+                                                                } else {
+                                                                    "En vivo"
+                                                                },
+                                                            );
                                                         },
                                                     );
                                                 });
@@ -1058,6 +1156,7 @@ impl eframe::App for App {
                                             self.process_history.get(&row.pid),
                                         ) {
                                             self.selected_process = Some(row.pid);
+                                            self.confirm = None;
                                             self.process_drawer_open = true;
                                             self.drawer_opened_at = Some(Instant::now());
                                         }
@@ -1073,6 +1172,7 @@ impl eframe::App for App {
             self.drawer_motion.start_opening(ctx.input(|i| i.time));
         }
         self.draw_process_drawer(ui.ctx(), viewport);
+        self.show_settings(&ctx);
         if drawer_before != self.process_drawer_open && self.sound {
             feedback::play(if self.process_drawer_open {
                 Cue::Open
@@ -1088,11 +1188,14 @@ impl App {
         let backdrop_id = egui::Id::NULL.with(egui::IdSalt::new("process-drawer-backdrop"));
         let drawer_area_id = egui::Id::NULL.with(egui::IdSalt::new("process-drawer-area"));
         let drawer_animation_id = egui::Id::NULL.with(egui::IdSalt::new("process-drawer-slide"));
-        let drawer_age = self
-            .drawer_opened_at
-            .map(|opened| opened.elapsed().as_secs_f32())
-            .unwrap_or(1.);
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let drawer_age = if self.prefs.reduce {
+            1.
+        } else {
+            self.drawer_opened_at
+                .map(|opened| opened.elapsed().as_secs_f32())
+                .unwrap_or(1.)
+        };
+        if !self.panel.visible() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.process_drawer_open = false;
         }
         let (progress, velocity) = self
@@ -1105,6 +1208,9 @@ impl App {
             ctx.request_repaint();
         }
         let stage = |name: &'static str, delay: f32| {
+            if self.prefs.reduce {
+                return 1.;
+            }
             let animated = ctx.animate_bool_with_time(
                 drawer_animation_id.with(egui::IdSalt::new(name)),
                 self.process_drawer_open && drawer_age >= delay * 0.27,
@@ -1307,7 +1413,9 @@ impl App {
                             detail_section(
                                 ui,
                                 "Comando",
-                                if row.command.is_empty() {
+                                if self.prefs.private {
+                                    "Oculto por privacidad"
+                                } else if row.command.is_empty() {
                                     "No disponible"
                                 } else {
                                     &row.command
@@ -1368,16 +1476,30 @@ impl App {
                 footer.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.scope(|ui| {
                         ui.set_opacity(action_alpha);
-                        if !self.process_drawer_open || action_alpha < 0.95 {
+                        let blocked = self.prefs.readonly || self.suspended;
+                        let confirmed = self.confirm.is_some_and(|(pid, start, t)| {
+                            pid == row.pid
+                                && start == row.started
+                                && t.elapsed() < Duration::from_secs(4)
+                        });
+                        if blocked || !self.process_drawer_open || action_alpha < 0.95 {
                             ui.disable();
                         }
                         if ui
                             .add_sized(
                                 [action_size.x, action_size.y],
                                 egui::Button::new(
-                                    egui::RichText::new("Terminar proceso")
-                                        .color(accent(0xff9e9e, 0x9c1632))
-                                        .strong(),
+                                    egui::RichText::new(if self.prefs.readonly {
+                                        "Solo lectura"
+                                    } else if self.suspended {
+                                        "Monitor en pausa"
+                                    } else if confirmed {
+                                        "Confirmar finalización"
+                                    } else {
+                                        "Terminar proceso"
+                                    })
+                                    .color(accent(0xff9e9e, 0x9c1632))
+                                    .strong(),
                                 )
                                 .fill(Color32::from_rgba_unmultiplied(173, 54, 66, 58))
                                 .stroke(Stroke::new(
@@ -1388,8 +1510,18 @@ impl App {
                             )
                             .clicked()
                         {
-                            if let Some(process) =
-                                self.system.process(sysinfo::Pid::from(row.pid as usize))
+                            if self.prefs.confirm && !confirmed {
+                                self.confirm = Some((row.pid, row.started, Instant::now()));
+                                return;
+                            }
+                            self.confirm = None;
+                            let pid = sysinfo::Pid::from(row.pid as usize);
+                            self.system
+                                .refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+                            if let Some(process) = self
+                                .system
+                                .process(pid)
+                                .filter(|p| p.start_time() == row.started)
                             {
                                 if !process.kill() {
                                     self.error = Some(format!(
@@ -1410,6 +1542,12 @@ impl App {
 
 #[derive(Clone, Copy)]
 enum Icon {
+    Clock,
+    Sound,
+    Lock,
+    Pause,
+    Motion,
+    Shield,
     Dashboard,
     SidebarCollapse,
     Cpu,
@@ -1554,7 +1692,16 @@ fn process_row(
 ) -> bool {
     let w = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(
-        Vec2::new(w, if full { 55. } else { 46. }),
+        Vec2::new(
+            w,
+            if settings::current().compact {
+                40.
+            } else if full {
+                55.
+            } else {
+                46.
+            },
+        ),
         egui::Sense::click(),
     );
     if ui.is_sizing_pass() || !ui.is_rect_visible(r) {
@@ -1821,7 +1968,7 @@ struct Summary {
 
 impl App {
     fn overview_cards(&mut self, ui: &mut egui::Ui) {
-        let (battery, charging) = battery_info();
+        let (battery, charging) = self.battery;
         let ram = (self.sample.ram_used / self.sample.ram_total.max(0.001)) as f32;
         let cpu = self.sample.cpu;
         let cards = [
@@ -1963,11 +2110,15 @@ impl App {
                     area(&p, &points, r.top() + 94., c.color);
                 }
                 if c.level >= 0. && !matches!(c.icon, Icon::Network | Icon::Processes) {
-                    let progress = ui.ctx().animate_value_with_time(
-                        resp.id.with(egui::IdSalt::new("level")),
-                        c.level,
-                        0.32,
-                    );
+                    let progress = if self.prefs.reduce {
+                        c.level
+                    } else {
+                        ui.ctx().animate_value_with_time(
+                            resp.id.with(egui::IdSalt::new("level")),
+                            c.level,
+                            0.32,
+                        )
+                    };
                     p.rect_filled(
                         Rect::from_min_size(pos(16., 105.), Vec2::new(w, 4.)),
                         2.,
@@ -2007,6 +2158,93 @@ fn paint_icon(ui: &egui::Ui, kind: Icon, color: Color32, rect: Rect) {
     let t = rect.top() + size * 0.16;
     let b = rect.bottom() - size * 0.16;
     match kind {
+        Icon::Clock => {
+            p.circle_stroke(c, size * 0.36, stroke);
+            p.line_segment([c, Pos2::new(c.x, t + size * 0.09)], stroke);
+            p.line_segment([c, c + Vec2::new(size * 0.17, size * 0.08)], stroke);
+        }
+        Icon::Sound => {
+            let v = |x, y| c + Vec2::new(x, y) * size;
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    v(-0.38, -0.13),
+                    v(-0.22, -0.13),
+                    v(-0.03, -0.32),
+                    v(-0.03, 0.32),
+                    v(-0.22, 0.13),
+                    v(-0.38, 0.13),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            for radius in [0.21, 0.38] {
+                p.add(egui::Shape::line(
+                    (-6..=6)
+                        .map(|i| c + Vec2::angled(i as f32 * 0.14) * size * radius)
+                        .collect(),
+                    stroke,
+                ));
+            }
+        }
+        Icon::Pause => {
+            for x in [-0.17, 0.17] {
+                p.rect_filled(
+                    Rect::from_center_size(
+                        c + Vec2::new(size * x, 0.),
+                        Vec2::new(size * 0.18, size * 0.65),
+                    ),
+                    2.,
+                    color,
+                );
+            }
+        }
+        Icon::Motion => {
+            for i in -1..=1 {
+                let v = c + Vec2::new(0., i as f32 * size * 0.23);
+                p.line_segment(
+                    [
+                        v - Vec2::new(size * 0.36, 0.),
+                        v + Vec2::new(size * if i == 0 { 0.12 } else { 0.35 }, 0.),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Lock => {
+            p.rect_stroke(
+                Rect::from_min_max(Pos2::new(l, c.y - size * 0.08), Pos2::new(r, b)),
+                2.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.add(egui::Shape::line(
+                (0..=12)
+                    .map(|i| {
+                        c + Vec2::new(0., -size * 0.08)
+                            + Vec2::angled(-i as f32 * std::f32::consts::PI / 12.) * size * 0.21
+                    })
+                    .collect(),
+                stroke,
+            ));
+        }
+        Icon::Shield => {
+            let v = |x, y| c + Vec2::new(x, y) * size;
+            p.add(egui::Shape::closed_line(
+                vec![
+                    v(0., -0.38),
+                    v(0.32, -0.25),
+                    v(0.28, 0.16),
+                    v(0., 0.38),
+                    v(-0.28, 0.16),
+                    v(-0.32, -0.25),
+                ],
+                stroke,
+            ));
+            p.add(egui::Shape::line(
+                vec![v(-0.15, 0.), v(-0.04, 0.11), v(0.15, -0.1)],
+                stroke,
+            ));
+        }
         Icon::Dashboard => {
             for (x, y) in [
                 (l, t),
@@ -2456,7 +2694,7 @@ fn draw_chart_with_height(
                 let t = if values.len() == 1 {
                     1.
                 } else {
-                    i as f32 / (values.len() - 1) as f32
+                    settings::time_fraction(i, values.len(), sample_interval_seconds)
                 };
                 Pos2::new(
                     plot.left() + plot.width() * t,
@@ -2471,14 +2709,14 @@ fn draw_chart_with_height(
         plotted.push((*name, *values, *color, points));
     }
 
-    let total_seconds = sample_count.saturating_sub(1) as u64 * sample_interval_seconds;
+    let total_seconds = settings::span(sample_count, sample_interval_seconds);
     for (ratio, elapsed) in [(0., total_seconds), (0.5, total_seconds / 2), (1., 0)] {
         if elapsed == 0 && ratio < 1. {
             continue;
         }
         let x = plot.left() + plot.width() * ratio;
         let label = if elapsed == 0 {
-            "Ahora".to_owned()
+            if settings::paused() { "Pausa" } else { "Ahora" }.to_owned()
         } else if elapsed >= 60 {
             format!("−{} min", elapsed / 60)
         } else {
@@ -2523,7 +2761,14 @@ fn draw_chart_with_height(
             if values.is_empty() {
                 continue;
             }
-            let index = (x_ratio * values.len().saturating_sub(1) as f32).round() as usize;
+            let right = points.partition_point(|p| p.x < x);
+            let index = if right == points.len()
+                || (right > 0 && x - points[right - 1].x < points[right].x - x)
+            {
+                right - 1
+            } else {
+                right
+            };
             if let (Some(value), Some(point)) = (values.get(index), points.get(index)) {
                 painter.circle_filled(*point, 5., *color);
                 painter.circle_stroke(*point, 7., Stroke::new(1., secondary()));
@@ -2535,7 +2780,7 @@ fn draw_chart_with_height(
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(if elapsed == 0 {
-                        "Ahora".to_owned()
+                        if settings::paused() { "Pausa" } else { "Ahora" }.to_owned()
                     } else if elapsed >= 60 {
                         format!("Hace {} min", elapsed / 60)
                     } else {
@@ -2557,6 +2802,16 @@ fn draw_chart_with_height(
     }
 }
 fn speed(n: u64) -> String {
+    if settings::current().bits {
+        let bits = n as f64 * 8.;
+        return if bits >= 1e6 {
+            format!("{:.1} Mb/s", bits / 1e6)
+        } else if bits >= 1e3 {
+            format!("{:.1} kb/s", bits / 1e3)
+        } else {
+            format!("{bits:.0} b/s")
+        };
+    }
     let (v, u) = if n >= 1_048_576 {
         (n as f64 / 1_048_576., "MB/s")
     } else if n >= 1024 {
@@ -2573,9 +2828,30 @@ fn rolling_time(
     current: chrono::NaiveTime,
     phase: f32,
 ) {
-    let old = previous.format("%H:%M:%S").to_string();
-    let new = current.format("%H:%M:%S").to_string();
-    let t = (phase / 0.34).min(1.);
+    let twelve = settings::current().twelve;
+    let fmt = if twelve { "%I:%M:%S" } else { "%H:%M:%S" };
+    if twelve {
+        ui.painter().text(
+            rect.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            current.format("%p"),
+            egui::FontId::proportional(12.),
+            tertiary(),
+        );
+    }
+    let rect = if twelve {
+        rect.shrink2(Vec2::new(12., 0.))
+            .translate(Vec2::new(-12., 0.))
+    } else {
+        rect
+    };
+    let old = previous.format(fmt).to_string();
+    let new = current.format(fmt).to_string();
+    let t = if settings::current().reduce || settings::paused() {
+        1.
+    } else {
+        (phase / 0.34).min(1.)
+    };
     let drop = 1. - (1. - t).powi(3);
     if t < 1. {
         ui.ctx().request_repaint();
@@ -2591,7 +2867,7 @@ fn rolling_time(
                 Pos2::new(x, rect.center().y + offset * rect.height()),
                 egui::Align2::CENTER_CENTER,
                 digit,
-                egui::FontId::monospace(30.),
+                egui::FontId::monospace(if twelve { 25. } else { 30. }),
                 secondary(),
             )
         };

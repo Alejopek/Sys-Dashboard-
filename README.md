@@ -23,6 +23,17 @@ En la lista de procesos, el color y la longitud de cada barra indican el consumo
 
 Los sonidos de navegación y de apertura y cierre de detalles se pueden silenciar con el interruptor al pie de la barra lateral. La preferencia se guarda localmente. La reproducción usa `pw-play` o `paplay` si están disponibles.
 
+## Configuración
+
+Abrí el engranaje de la barra lateral o usá `Ctrl + ,`. Cerrá con `Esc`, con **Listo** o haciendo clic fuera del panel.
+
+- **Monitor** permite elegir entre 3 s, 1 s y 0,5 s por muestra. Podés pausar al perder el foco, reducir el movimiento y consultar cuánta CPU y memoria usa SysDash. Con `Ctrl + P` pausás o reanudás el muestreo durante la sesión. El reloj sigue funcionando.
+- **Apariencia** ofrece vistas previas de los temas de Caelestia, un fondo sólido y controles de sonido y movimiento.
+- **Procesos** permite elegir la densidad de las filas, ocultar argumentos y bloquear la finalización de procesos. Por defecto, para terminar un proceso tenés que confirmar con un segundo clic dentro de cuatro segundos.
+- **General** permite elegir la vista inicial, el reloj de 12 o 24 horas, la temperatura en °C o °F y la velocidad de red en bytes o bits por segundo.
+
+Las preferencias se guardan automáticamente en SQLite. **Restablecer** pide confirmación y conserva el historial de mediciones.
+
 ## Requisitos para compilar
 
 - Rust 1.95 o posterior y Cargo (edición 2024).
