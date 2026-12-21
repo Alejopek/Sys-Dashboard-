@@ -6,15 +6,19 @@ Panel de monitoreo del sistema de escritorio, implementado en Rust. La aplicaci�
 
 ## Funciones
 
-- Uso de CPU y memoria en tiempo real.
+- Tarjetas de CPU, memoria y red con acceso directo a sus gráficos.
+- Colores de Caelestia y acentos diferenciados para cada recurso.
 - Tráfico de red por segundo.
-- Procesos principales por CPU o memoria.
+- Cinco procesos principales por CPU o memoria, con un historial de actividad por proceso.
+- Búsqueda por programa, PID, comando o usuario. Seleccioná una fila para abrir los detalles y presioná Esc para volver.
 - Gráficas de uso e historial local.
 - Historial persistido en SQLite.
 
+Las barras de la lista comparan cada proceso con el mayor consumo de su columna entre los resultados. Los porcentajes indican la proporción de la capacidad total del equipo.
+
 ## Requisitos para compilar
 
-- Rust y Cargo (edition 2024).
+- Rust 1.95 o posterior y Cargo (edición 2024).
 - Dependencias gráficas de egui: OpenGL, X11 o Wayland.
 
 ## Compilar y ejecutar

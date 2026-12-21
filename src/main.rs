@@ -49,19 +49,31 @@ fn glass_strong() -> Color32 {
     with_alpha(primary(), 222)
 }
 fn glass_border() -> Color32 {
-    with_alpha(secondary(), 82)
+    with_alpha(secondary(), 47)
 }
 fn muted() -> Color32 {
-    with_alpha(secondary(), 178)
+    with_alpha(secondary(), 196)
+}
+fn accent(light: u32, dark: u32) -> Color32 {
+    let bg = primary();
+    let rgb = if 3 * bg.r() as u16 + 6 * bg.g() as u16 + bg.b() as u16 > 1280 {
+        dark
+    } else {
+        light
+    };
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 fn teal() -> Color32 {
-    secondary()
+    accent(0x59e5bc, 0x006854)
 }
 fn blue() -> Color32 {
-    secondary()
+    accent(0x85baff, 0x1557ae)
 }
 fn purple() -> Color32 {
-    secondary()
+    accent(0xc2a3ff, 0x6936ae)
+}
+fn amber() -> Color32 {
+    accent(0xffca78, 0x884900)
 }
 
 fn install_palette(next: Palette) {
@@ -188,6 +200,7 @@ struct Sample {
     up: u64,
 }
 struct App {
+    entered: Option<(Page, Instant)>,
     palette_path: Option<std::path::PathBuf>,
     palette_modified: Option<SystemTime>,
     last_palette_check: Instant,
@@ -308,6 +321,7 @@ impl App {
             }
         });
         Self {
+            entered: None,
             palette_path,
             palette_modified,
             last_palette_check: Instant::now(),
@@ -499,6 +513,7 @@ impl App {
 impl App {
     fn render_page(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical()
+            .id_salt(self.page as u8)
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
@@ -1037,9 +1052,9 @@ impl App {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.add_sized(
-                    [300., 40.],
+                    [(ui.available_width() - 440.).clamp(155., 300.), 40.],
                     egui::TextEdit::singleline(&mut self.process_filter)
-                        .hint_text("Filtrar por nombre, comando o dueño")
+                        .hint_text("Buscar PID, programa, comando o usuario")
                         .align(egui::Align2::LEFT_CENTER)
                         .frame(
                             egui::Frame::new()
@@ -1101,12 +1116,12 @@ impl App {
             .iter()
             .filter(|p| {
                 filter.is_empty()
+                    || p.pid.to_string().contains(&filter)
                     || p.name.to_lowercase().contains(&filter)
                     || p.command.to_lowercase().contains(&filter)
                     || p.executable.to_lowercase().contains(&filter)
                     || p.owner.to_lowercase().contains(&filter)
             })
-            .cloned()
             .collect();
         rows.sort_by(|a, b| {
             let sort = match self.process_sort {
@@ -1137,9 +1152,12 @@ impl App {
             let table_width = ui.available_width();
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("{} procesos", rows.len()))
-                        .color(muted())
-                        .size(12.),
+                    egui::RichText::new(format!(
+                        "{} procesos  ·  Barras relativas al máximo de cada columna",
+                        rows.len()
+                    ))
+                    .color(muted())
+                    .size(12.),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -1158,38 +1176,19 @@ impl App {
                     );
                 });
             });
-            let fractions = [0.08, 0.15, 0.36, 0.08, 0.11, 0.12, 0.10];
-            let widths: Vec<_> = fractions
-                .iter()
-                .map(|fraction| table_width * fraction)
-                .collect();
-            let headers = [
-                "PID", "PROGRAMA", "COMANDO", "HILOS", "USUARIO", "MEMORIA", "CPU",
-            ];
-            let right = [0, 3, 5, 6];
-            process_table_header(ui, &widths, &headers, &right);
-            ui.add_space(4.);
+            if rows.is_empty() {
+                ui.label("No hay procesos que coincidan con el filtro.");
+            }
+            process_header(ui, table_width, true);
+            let scale = ProcessScale::new(&rows, self.system.total_memory());
             for row in &rows {
-                let values = [
-                    row.pid.to_string(),
-                    row.name.clone(),
-                    if row.command.is_empty() {
-                        "—".into()
-                    } else {
-                        row.command.clone()
-                    },
-                    row.threads.to_string(),
-                    row.owner.clone(),
-                    compact_bytes(row.memory),
-                    format!("{:.1}%", row.cpu),
-                ];
-                if process_table_row(
+                if process_row(
                     ui,
-                    &widths,
-                    &values,
-                    &right,
+                    row,
+                    true,
                     self.selected_process == Some(row.pid),
-                    46.,
+                    scale,
+                    self.process_history.get(&row.pid),
                 ) {
                     self.selected_process = Some(row.pid);
                     self.process_drawer_open = true;
@@ -1223,22 +1222,23 @@ impl eframe::App for App {
                 }
             }
         }
-        let drawer_age = self
-            .drawer_opened_at
-            .map(|opened| opened.elapsed())
-            .unwrap_or_default();
+
         let refresh_interval = Duration::from_secs(1);
-        if self.last_tick.elapsed() >= refresh_interval
-            && (!self.process_drawer_open || drawer_age >= Duration::from_millis(1_400))
-        {
+        if self.last_tick.elapsed() >= refresh_interval {
             self.refresh();
             self.last_tick = Instant::now();
         }
         ctx.request_repaint_after(Duration::from_millis(200));
         let viewport = ui.max_rect();
+        ui.painter()
+            .rect_filled(viewport, 0., with_alpha(primary(), 130));
         let sidebar_width = ctx.animate_value_with_time(
             egui::Id::NULL.with(egui::IdSalt::new("sidebar-width")),
-            if self.sidebar_collapsed { 76. } else { 210. },
+            if self.sidebar_collapsed || viewport.width() < 960. {
+                76.
+            } else {
+                210.
+            },
             0.22,
         );
         let sidebar_compact = sidebar_width < 150.;
@@ -1263,7 +1263,9 @@ impl eframe::App for App {
                     ui.vertical_centered(|ui| {
                         icon(ui, Icon::Dashboard, tertiary(), 24.);
                         ui.add_space(10.);
-                        sidebar_toggle(ui, &mut self.sidebar_collapsed);
+                        if viewport.width() >= 960. {
+                            sidebar_toggle(ui, &mut self.sidebar_collapsed);
+                        }
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -1275,7 +1277,9 @@ impl eframe::App for App {
                                 .strong(),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            sidebar_toggle(ui, &mut self.sidebar_collapsed);
+                            if viewport.width() >= 960. {
+                                sidebar_toggle(ui, &mut self.sidebar_collapsed);
+                            }
                         });
                     });
                 }
@@ -1286,7 +1290,7 @@ impl eframe::App for App {
                     ui.label(
                         egui::RichText::new("MONITOR")
                             .color(muted())
-                            .size(10.)
+                            .size(12.)
                             .strong(),
                     );
                     ui.add_space(6.);
@@ -1353,7 +1357,7 @@ impl eframe::App for App {
                     ui.label(
                         egui::RichText::new("SISTEMA")
                             .color(muted())
-                            .size(10.)
+                            .size(12.)
                             .strong(),
                     );
                     ui.add_space(8.);
@@ -1411,12 +1415,12 @@ impl eframe::App for App {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.horizontal(|ui| {
-                        let p = ui.painter();
-                        let c = ui.cursor().center();
-                        p.circle_filled(c, 4., teal());
+                        let (dot, _) =
+                            ui.allocate_exact_size(Vec2::splat(10.), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 4., teal());
                         if !sidebar_compact {
                             ui.add_space(10.);
-                            ui.label(egui::RichText::new("Conectado").color(muted()).size(11.));
+                            ui.label(egui::RichText::new("En vivo").color(muted()).size(11.));
                         }
                     });
                 });
@@ -1430,6 +1434,17 @@ impl eframe::App for App {
                     .inner_margin(0.),
             )
             .show(ui, |ui| {
+                if self.entered.is_none_or(|(p, _)| p != self.page) {
+                    self.entered = Some((self.page, Instant::now()));
+                }
+                let age = self.entered.unwrap().1.elapsed().as_secs_f32();
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("page-age"), age));
+                if age < 0.85 {
+                    ctx.request_repaint();
+                }
+                let fade = reveal(ui, 0., 0.32);
+                ui.set_opacity(fade);
+                ui.add_space(10. * (1. - fade));
                 if self.page != Page::General {
                     self.render_page(ui);
                     return;
@@ -1446,15 +1461,17 @@ impl eframe::App for App {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.heading(
-                                            egui::RichText::new("Panel General")
+                                            egui::RichText::new("Panel general")
                                                 .color(secondary())
                                                 .size(22.)
                                                 .strong(),
                                         );
                                         ui.label(
-                                            egui::RichText::new("Monitoreo en tiempo real")
-                                                .color(muted())
-                                                .size(11.),
+                                            egui::RichText::new(
+                                                "Actividad del sistema en tiempo real",
+                                            )
+                                            .color(muted())
+                                            .size(11.),
                                         );
                                     });
                                     ui.with_layout(
@@ -1465,75 +1482,11 @@ impl eframe::App for App {
                                     );
                                 });
                                 ui.add_space(16.);
-                                ui.columns(4, |cols| {
-                                    let ram = if self.sample.ram_total > 0. {
-                                        self.sample.ram_used * 100. / self.sample.ram_total
-                                    } else {
-                                        0.
-                                    };
-                                    metric(
-                                        &mut cols[0],
-                                        "CPU",
-                                        format!("{:.1}%", self.sample.cpu),
-                                        self.sample.cpu,
-                                        teal(),
-                                    );
-                                    metric(
-                                        &mut cols[1],
-                                        "RAM",
-                                        format!("{:.1} GB", self.sample.ram_used),
-                                        ram as f32,
-                                        blue(),
-                                    );
-                                    panel_icon(
-                                        &mut cols[2],
-                                        "RED",
-                                        Icon::Network,
-                                        purple(),
-                                        |ui| {
-                                            ui.horizontal(|ui| {
-                                                icon(ui, Icon::Download, teal(), 13.);
-                                                ui.colored_label(teal(), speed(self.sample.down));
-                                            });
-                                            ui.horizontal(|ui| {
-                                                icon(ui, Icon::Upload, blue(), 13.);
-                                                ui.colored_label(blue(), speed(self.sample.up));
-                                            });
-                                        },
-                                    );
-                                    let (battery, _charging) = battery_info();
-                                    panel_icon(
-                                        &mut cols[3],
-                                        "BATERÍA",
-                                        Icon::Battery,
-                                        secondary(),
-                                        |ui| {
-                                            if let Some(level) = battery {
-                                                ui.label(
-                                                    egui::RichText::new(format!("{level}%"))
-                                                        .size(23.)
-                                                        .strong()
-                                                        .color(secondary()),
-                                                );
-                                                ui.add(
-                                                    egui::ProgressBar::new(level as f32 / 100.)
-                                                        .fill(secondary()),
-                                                );
-                                            } else {
-                                                ui.label(
-                                                    egui::RichText::new("N/A")
-                                                        .size(23.)
-                                                        .strong()
-                                                        .color(muted()),
-                                                );
-                                            }
-                                        },
-                                    );
-                                });
+                                self.overview_cards(ui);
                                 ui.add_space(16.);
                                 let width = ui.available_width();
-                                let chart_row_height = ui.available_height().max(320.);
-                                ui.horizontal(|ui| {
+                                let chart_row_height = 250.;
+                                ui.horizontal_top(|ui| {
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(width * 0.62, chart_row_height),
                                         egui::Layout::top_down(egui::Align::Min),
@@ -1541,16 +1494,23 @@ impl eframe::App for App {
                                             panel_icon(ui, "Uso de CPU", Icon::Cpu, teal(), |ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        egui::RichText::new("Últimos 20 puntos")
-                                                            .color(muted())
-                                                            .size(10.),
+                                                        egui::RichText::new(format!(
+                                                            "Media  {:.1}%    ·    Pico  {:.1}%",
+                                                            average(&self.cpu_history),
+                                                            self.cpu_history
+                                                                .iter()
+                                                                .copied()
+                                                                .fold(0., f32::max)
+                                                        ))
+                                                        .color(muted())
+                                                        .size(12.),
                                                     );
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            ui.colored_label(teal(), "LIVE");
+                                                            ui.colored_label(teal(), "En vivo");
                                                         },
                                                     );
                                                 });
@@ -1568,11 +1528,15 @@ impl eframe::App for App {
                                                 Icon::Chart,
                                                 purple(),
                                                 |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new("CPU & RAM promedio")
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                "CPU y RAM  ·  Muestras por minuto",
+                                                            )
                                                             .color(muted())
-                                                            .size(10.),
-                                                    );
+                                                            .size(12.),
+                                                        );
+                                                    });
                                                     history_chart(ui, &self.history);
                                                 },
                                             );
@@ -1583,13 +1547,27 @@ impl eframe::App for App {
                                 panel_icon(ui, "Procesos", Icon::Processes, blue(), |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new("Cinco con mayor consumo")
-                                                .color(muted())
-                                                .size(12.),
+                                            egui::RichText::new(format!(
+                                                "Top 5 de {}  ·  Barras relativas al máximo",
+                                                self.process_rows.len()
+                                            ))
+                                            .color(muted())
+                                            .size(12.),
                                         );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new("Ver todos")
+                                                            .corner_radius(12.)
+                                                            .fill(with_alpha(tertiary(), 35))
+                                                            .min_size(Vec2::new(86., 26.)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.page = Page::Processes;
+                                                }
                                                 for (memory, label) in
                                                     [(true, "RAM"), (false, "CPU")]
                                                 {
@@ -1642,56 +1620,23 @@ impl eframe::App for App {
                                         });
                                     }
                                     list.truncate(5);
-                                    let table_width = ui.available_width();
-                                    let fractions = [0.11, 0.28, 0.34, 0.14, 0.13];
-                                    let widths: Vec<_> = fractions
-                                        .iter()
-                                        .map(|fraction| table_width * fraction)
-                                        .collect();
-                                    let headers = ["PID", "PROGRAMA", "COMANDO", "CPU", "MEMORIA"];
-                                    let right = [0, 3, 4];
-                                    process_table_header(ui, &widths, &headers, &right);
+                                    process_header(ui, ui.available_width(), false);
+                                    let scale =
+                                        ProcessScale::new(&list, self.system.total_memory());
                                     for row in list {
-                                        let values = [
-                                            row.pid.to_string(),
-                                            row.name.clone(),
-                                            if row.command.is_empty() {
-                                                "—".into()
-                                            } else {
-                                                row.command.clone()
-                                            },
-                                            format!("{:.1}%", row.cpu),
-                                            compact_bytes(row.memory),
-                                        ];
-                                        if process_table_row(
+                                        if process_row(
                                             ui,
-                                            &widths,
-                                            &values,
-                                            &right,
+                                            row,
+                                            false,
                                             self.selected_process == Some(row.pid),
-                                            42.,
+                                            scale,
+                                            self.process_history.get(&row.pid),
                                         ) {
                                             self.selected_process = Some(row.pid);
                                             self.process_drawer_open = true;
                                             self.drawer_opened_at = Some(Instant::now());
                                         }
                                     }
-                                    ui.add_space(5.);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if icon_action_button(
-                                                ui,
-                                                "Ver todos los procesos",
-                                                Icon::Processes,
-                                                primary(),
-                                            )
-                                            .clicked()
-                                            {
-                                                self.page = Page::Processes;
-                                            }
-                                        },
-                                    );
                                 });
                                 if let Some(err) = &self.error {
                                     ui.colored_label(Color32::LIGHT_RED, format!("SQLite: {err}"));
@@ -1712,20 +1657,23 @@ impl App {
             .drawer_opened_at
             .map(|opened| opened.elapsed().as_secs_f32())
             .unwrap_or(1.);
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.process_drawer_open = false;
+        }
         let progress = ctx.animate_bool_with_time_and_easing(
             drawer_animation_id,
             self.process_drawer_open,
-            0.5,
+            0.32,
             egui::emath::easing::cubic_in_out,
         );
-        if (self.process_drawer_open && drawer_age < 1.45) || (progress > 0.001 && progress < 0.999)
+        if (self.process_drawer_open && drawer_age < 0.8) || (progress > 0.001 && progress < 0.999)
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let stage = |name: &'static str, delay: f32| {
             let animated = ctx.animate_bool_with_time(
                 drawer_animation_id.with(egui::IdSalt::new(name)),
-                self.process_drawer_open && drawer_age >= delay,
+                self.process_drawer_open && drawer_age >= delay * 0.48,
                 0.18,
             );
             if !self.process_drawer_open && progress > 0.001 {
@@ -2061,8 +2009,8 @@ fn panel_icon_with_min_height(
     );
     add(&mut measure);
     let content_height = measure.min_rect().height().max(min_content_height);
-    let overflow = if title == "Procesos" { 5. } else { 0. };
-    let height = 16. + 24. + 10. + content_height + 16. - overflow;
+
+    let height = 16. + 24. + 10. + content_height + 16.;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     paint_glass_surface(ui, rect, 22.);
 
@@ -2097,155 +2045,200 @@ fn paint_glass_surface(ui: &egui::Ui, rect: Rect, rounding: f32) {
         Stroke::new(1.2, glass_border()),
         egui::StrokeKind::Inside,
     );
-    painter.rect_stroke(
-        rect.shrink(2.),
-        (rounding - 2.).max(0.),
-        Stroke::new(0.8, with_alpha(secondary(), 26)),
-        egui::StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + rounding, rect.top() + 1.),
-            Pos2::new(rect.right() - rounding, rect.top() + 1.),
-        ],
-        Stroke::new(1., with_alpha(secondary(), 45)),
-    );
 }
 
-fn process_table_header(ui: &mut egui::Ui, widths: &[f32], labels: &[&str], right: &[usize]) {
-    let width: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 34.), egui::Sense::hover());
-    let mut x = rect.left();
-    for (index, (label, cell_width)) in labels.iter().zip(widths).enumerate() {
-        let cell = Rect::from_min_size(
-            Pos2::new(x + 8., rect.top()),
-            Vec2::new((cell_width - 16.).max(1.), rect.height()),
-        );
-        let is_right = right.contains(&index);
-        ui.painter().with_clip_rect(cell).text(
-            Pos2::new(
-                if is_right {
-                    cell.right() - 4.
-                } else {
-                    cell.left() + 4.
-                },
-                cell.center().y,
-            ),
-            if is_right {
-                egui::Align2::RIGHT_CENTER
-            } else {
-                egui::Align2::LEFT_CENTER
-            },
-            *label,
+#[derive(Clone, Copy)]
+struct ProcessScale {
+    cpu: f32,
+    memory: u64,
+    total: u64,
+}
+impl ProcessScale {
+    fn new(rows: &[&ProcessRow], total: u64) -> Self {
+        Self {
+            cpu: rows.iter().map(|p| p.cpu).fold(0.1, f32::max),
+            memory: rows.iter().map(|p| p.memory).max().unwrap_or(0).max(1),
+            total: total.max(1),
+        }
+    }
+}
+
+fn process_header(ui: &mut egui::Ui, width: f32, full: bool) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(width, 24.), egui::Sense::hover());
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let header = |x: f32, label: &str, color| {
+        ui.painter().text(
+            r.left_center() + Vec2::new(x * width, 0.),
+            egui::Align2::LEFT_CENTER,
+            label,
             egui::FontId::proportional(12.),
-            muted(),
-        );
-        x += cell_width;
-    }
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1., with_alpha(secondary(), 48)),
-    );
-}
-
-fn icon_action_button(
-    ui: &mut egui::Ui,
-    label: &str,
-    kind: Icon,
-    color: Color32,
-) -> egui::Response {
-    let response = ui.add_sized(
-        Vec2::new(218., 40.),
-        egui::Button::new(
-            egui::RichText::new(label)
-                .size(13.)
-                .strong()
-                .color(primary()),
+            color,
         )
-        .fill(tertiary())
-        .stroke(Stroke::new(1., with_alpha(tertiary(), 150)))
-        .corner_radius(13.),
-    );
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(response.rect, 13., with_alpha(tertiary(), 48));
+    };
+    header(0.01, "Programa  /  PID", muted());
+    if full {
+        header(0.31, "Usuario", muted());
+        header(0.45, "Hilos", purple());
+    } else {
+        header(0.31, "Actividad de CPU", muted());
     }
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(response.rect.left() + 24., response.rect.center().y),
-        Vec2::splat(17.),
-    );
-    paint_icon(ui, kind, color, icon_rect);
-    response
+    header(0.56, "CPU", teal());
+    header(0.79, "Memoria", blue());
 }
 
-fn process_table_row(
+fn process_row(
     ui: &mut egui::Ui,
-    widths: &[f32],
-    values: &[String],
-    right: &[usize],
+    row: &ProcessRow,
+    full: bool,
     selected: bool,
-    height: f32,
+    scale: ProcessScale,
+    history: Option<&VecDeque<(f32, f32)>>,
 ) -> bool {
-    let width: f32 = widths.iter().sum();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
-    let fill = if selected {
-        with_alpha(tertiary(), 30)
-    } else if response.hovered() {
-        with_alpha(secondary(), 24)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 10., fill);
-    if selected {
-        ui.painter().rect_filled(
-            Rect::from_min_max(rect.left_top(), Pos2::new(rect.left() + 3., rect.bottom())),
-            1.5,
-            teal(),
-        );
-    }
-    let mut x = rect.left();
-    for (index, (value, cell_width)) in values.iter().zip(widths).enumerate() {
-        let cell = Rect::from_min_size(
-            Pos2::new(x + 8., rect.top() + 3.),
-            Vec2::new((cell_width - 16.).max(1.), rect.height() - 6.),
-        );
-        let is_right = right.contains(&index);
-        let is_numeric = index == 0 || is_right;
-        ui.painter().with_clip_rect(cell).text(
-            Pos2::new(
-                if is_right {
-                    cell.right() - 5.
-                } else {
-                    cell.left() + 5.
-                },
-                cell.center().y,
-            ),
-            if is_right {
-                egui::Align2::RIGHT_CENTER
-            } else {
-                egui::Align2::LEFT_CENTER
-            },
-            value,
-            if is_numeric {
-                egui::FontId::monospace(14.)
-            } else {
-                egui::FontId::proportional(14.)
-            },
-            if index == 0 {
-                muted()
-            } else if value.ends_with('%') {
-                teal()
-            } else {
-                secondary()
-            },
-        );
-        x += cell_width;
-    }
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1., with_alpha(secondary(), 34)),
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(
+        Vec2::new(w, if full { 55. } else { 46. }),
+        egui::Sense::click(),
     );
-    response.clicked()
+    if ui.is_sizing_pass() || !ui.is_rect_visible(r) {
+        return false;
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.14);
+    let p = ui.painter_at(r);
+    p.rect_filled(
+        r,
+        11.,
+        if selected {
+            with_alpha(tertiary(), 45)
+        } else {
+            with_alpha(secondary(), (8. + hover * 16.) as u8)
+        },
+    );
+    let center = |x: f32| r.left_center() + Vec2::new(w * x, 0.);
+    let colors = [teal(), blue(), purple(), amber(), tertiary()];
+    let tint = colors[row.name.bytes().fold(0usize, |n, b| n + b as usize) % colors.len()];
+    let badge = Rect::from_center_size(center(0.01) + Vec2::new(16., 0.), Vec2::splat(32.));
+    p.rect_filled(badge, 10., with_alpha(tint, 36));
+    p.text(
+        badge.center(),
+        egui::Align2::CENTER_CENTER,
+        row.name.chars().next().unwrap_or('?').to_ascii_uppercase(),
+        egui::FontId::proportional(17.),
+        tint,
+    );
+    let left = badge.right() + 10.;
+    let name_painter = p.with_clip_rect(Rect::from_min_max(
+        Pos2::new(left, r.top()),
+        Pos2::new(center(0.30).x, r.bottom()),
+    ));
+    name_painter.text(
+        Pos2::new(left, r.center().y - 8.),
+        egui::Align2::LEFT_CENTER,
+        &row.name,
+        egui::FontId::proportional(14.),
+        secondary(),
+    );
+    name_painter.text(
+        Pos2::new(left, r.center().y + 9.),
+        egui::Align2::LEFT_CENTER,
+        if full && !row.command.is_empty() {
+            format!(
+                "PID {}  ·  {}",
+                row.pid,
+                row.command.chars().take(90).collect::<String>()
+            )
+        } else {
+            format!("PID {}  ·  {}", row.pid, row.owner)
+        },
+        egui::FontId::proportional(11.),
+        muted(),
+    );
+    if full {
+        p.with_clip_rect(Rect::from_min_max(
+            r.min,
+            Pos2::new(center(0.44).x, r.bottom()),
+        ))
+        .text(
+            center(0.31),
+            egui::Align2::LEFT_CENTER,
+            &row.owner,
+            egui::FontId::proportional(13.),
+            secondary(),
+        );
+        p.text(
+            center(0.45),
+            egui::Align2::LEFT_CENTER,
+            row.threads,
+            egui::FontId::monospace(13.),
+            purple(),
+        );
+    }
+    let delay = ((r.top() - ui.clip_rect().top()) / ui.clip_rect().height().max(1.)).clamp(0., 1.);
+    let rise = reveal(ui, 0.06 + 0.24 * delay, 0.48);
+    if !full && let Some(samples) = history {
+        let count = (w * 0.19 / 6.).floor() as usize;
+        let max = samples
+            .iter()
+            .rev()
+            .take(count)
+            .map(|s| s.0)
+            .fold(5., f32::max);
+        for (i, s) in samples.iter().rev().take(count).enumerate() {
+            let h = 3. + rise * 25. * s.0 / max;
+            let x = center(0.31).x + 6. * (count - 1 - i) as f32;
+            p.rect_filled(
+                Rect::from_min_size(Pos2::new(x, r.center().y + 13. - h), Vec2::new(4., h)),
+                2.,
+                with_alpha(teal(), (65. + 170. * s.0 / max) as u8),
+            );
+        }
+    }
+    for (x, v, text, color) in [
+        (
+            0.56,
+            row.cpu / scale.cpu,
+            format!("{:.1}%", row.cpu),
+            teal(),
+        ),
+        (
+            0.79,
+            row.memory as f32 / scale.memory as f32,
+            bytes(row.memory),
+            blue(),
+        ),
+    ] {
+        let pos = center(x);
+        let width = w * 0.19;
+        let bar = Rect::from_min_size(pos + Vec2::new(0., 7.), Vec2::new(width, 5.));
+        p.rect_filled(bar, 3., with_alpha(color, 30));
+        let progress = v.clamp(0., 1.);
+        p.rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(width * progress * rise, 5.)),
+            3.,
+            color,
+        );
+        p.text(
+            pos - Vec2::new(0., 6.),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::monospace(14.),
+            color,
+        );
+        if x > 0.7 && width > 140. {
+            p.text(
+                pos + Vec2::new(width, -6.),
+                egui::Align2::RIGHT_CENTER,
+                format!("{:.1}%", 100. * row.memory as f32 / scale.total as f32),
+                egui::FontId::monospace(12.),
+                muted(),
+            );
+        }
+    }
+    resp.clicked()
 }
 
 fn sort_label(sort: ProcessSort) -> &'static str {
@@ -2340,26 +2333,207 @@ fn detail_section(ui: &mut egui::Ui, title: &str, value: &str) {
             .size(12.),
     );
 }
-fn metric(ui: &mut egui::Ui, title: &str, value: String, pct: f32, color: Color32) {
-    let icon_kind = match title {
-        "CPU" => Icon::Cpu,
-        _ => Icon::Memory,
-    };
-    panel_icon(ui, title, icon_kind, color, |ui| {
-        ui.label(
-            egui::RichText::new(value.clone())
-                .size(23.)
-                .strong()
-                .color(secondary()),
-        );
-        if pct > 0. {
-            ui.add(
-                egui::ProgressBar::new((pct / 100.).clamp(0., 1.))
-                    .fill(color)
-                    .show_percentage(),
-            );
+fn reveal(ui: &egui::Ui, delay: f32, duration: f32) -> f32 {
+    let age = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(egui::Id::unique("page-age")))
+        .unwrap_or(1.);
+    1. - (1. - ((age - delay) / duration).clamp(0., 1.)).powi(3)
+}
+
+fn area(p: &egui::Painter, points: &[Pos2], base: f32, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (i, pt) in points.iter().enumerate() {
+        mesh.colored_vertex(*pt, with_alpha(color, 82));
+        mesh.colored_vertex(Pos2::new(pt.x, base), with_alpha(color, 3));
+        let k = i as u32 * 2;
+        if k > 0 {
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k, k - 1, k + 1);
         }
-    });
+    }
+    if let Some(last) = points.last() {
+        p.add(mesh);
+        p.add(egui::Shape::line(points.to_vec(), Stroke::new(2., color)));
+        p.circle_filled(*last, 6., with_alpha(color, 48));
+        p.circle_filled(*last, 3., color);
+    }
+}
+
+struct Summary {
+    title: &'static str,
+    icon: Icon,
+    color: Color32,
+    value: String,
+    caption: String,
+    samples: Vec<f32>,
+    level: f32,
+    page: Option<Page>,
+}
+
+impl App {
+    fn overview_cards(&mut self, ui: &mut egui::Ui) {
+        let (battery, charging) = battery_info();
+        let ram = (self.sample.ram_used / self.sample.ram_total.max(0.001)) as f32;
+        let cpu = self.sample.cpu;
+        let cards = [
+            Summary {
+                title: "CPU",
+                icon: Icon::Cpu,
+                color: teal(),
+                value: format!("{cpu:.1}%"),
+                caption: format!("Media  {:.1}%", average(&self.cpu_history)),
+                samples: self.cpu_history.iter().copied().collect(),
+                level: cpu / 100.,
+                page: Some(Page::Cpu),
+            },
+            Summary {
+                title: "Memoria",
+                icon: Icon::Memory,
+                color: blue(),
+                value: format!("{:.1} GB", self.sample.ram_used),
+                caption: format!("{:.0}% de {:.1} GB", 100. * ram, self.sample.ram_total),
+                samples: self.memory_history.iter().map(|v| v.0).collect(),
+                level: ram,
+                page: Some(Page::Memory),
+            },
+            Summary {
+                title: "Descarga",
+                icon: Icon::Network,
+                color: purple(),
+                value: speed(self.sample.down),
+                caption: format!("Subida  {}", speed(self.sample.up)),
+                samples: self.download_history.iter().copied().collect(),
+                level: 0.,
+                page: Some(Page::Network),
+            },
+            if let Some(b) = battery {
+                Summary {
+                    title: "Batería",
+                    icon: Icon::Battery,
+                    color: amber(),
+                    value: format!("{b}%"),
+                    caption: if charging {
+                        "Cargando"
+                    } else if b == 100 {
+                        "Completa"
+                    } else {
+                        "En uso"
+                    }
+                    .into(),
+                    samples: vec![],
+                    level: b as f32 / 100.,
+                    page: None,
+                }
+            } else {
+                Summary {
+                    title: "Procesos",
+                    icon: Icon::Processes,
+                    color: amber(),
+                    value: self.process_rows.len().to_string(),
+                    caption: "Ver actividad".into(),
+                    samples: vec![],
+                    level: 0.,
+                    page: Some(Page::Processes),
+                }
+            },
+        ];
+        ui.columns(4, |cols| {
+            for (i, (ui, c)) in cols.iter_mut().zip(cards).enumerate() {
+                let t = reveal(ui, i as f32 * 0.065, 0.42);
+                let (r, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 120.),
+                    if c.page.is_some() {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
+                let hover = ui.ctx().animate_bool_with_time(
+                    resp.id,
+                    c.page.is_some() && resp.hovered(),
+                    0.16,
+                );
+                let r = r.translate(Vec2::new(0., (1. - t) * 12. - hover * 3.));
+                ui.multiply_opacity(t);
+                paint_glass_surface(ui, r, 20.);
+                let p = ui.painter_at(r);
+                p.rect_filled(r, 20., with_alpha(c.color, (10. + hover * 15.) as u8));
+                let pos = |x, y| r.min + Vec2::new(x, y);
+                let badge = Rect::from_min_size(pos(14., 12.), Vec2::splat(28.));
+                p.rect_filled(badge, 9., with_alpha(c.color, 35));
+                paint_icon(ui, c.icon, c.color, badge.shrink(6.));
+                let label = |x, y, text: &str, size, color| {
+                    p.text(
+                        pos(x, y),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(size),
+                        color,
+                    )
+                };
+                label(51., 26., c.title, 14., secondary());
+                label(
+                    15.,
+                    61.,
+                    &c.value,
+                    if r.width() < 175. {
+                        18.
+                    } else if r.width() < 245. {
+                        21.
+                    } else {
+                        26.
+                    },
+                    secondary(),
+                );
+                label(15., 89., &c.caption, 12., c.color);
+                let w = r.width() - 32.;
+                if !c.samples.is_empty() && r.width() > 245. {
+                    let max = c.samples.iter().copied().fold(0.01, f32::max);
+                    let points: Vec<_> = c
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(j, v)| {
+                            pos(
+                                r.width()
+                                    - 19.
+                                    - (w * 0.36)
+                                        * (1. - j as f32 / (c.samples.len() - 1).max(1) as f32),
+                                88. - 44. * t * v / max,
+                            )
+                        })
+                        .collect();
+                    area(&p, &points, r.top() + 94., c.color);
+                }
+                if !matches!(c.icon, Icon::Network | Icon::Processes) {
+                    let progress = ui.ctx().animate_value_with_time(
+                        resp.id.with(egui::IdSalt::new("level")),
+                        c.level,
+                        0.32,
+                    );
+                    p.rect_filled(
+                        Rect::from_min_size(pos(16., 105.), Vec2::new(w, 4.)),
+                        2.,
+                        with_alpha(c.color, 32),
+                    );
+                    p.rect_filled(
+                        Rect::from_min_size(pos(16., 105.), Vec2::new(w * progress * t, 4.)),
+                        2.,
+                        c.color,
+                    );
+                }
+                if let Some(page) = c.page {
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.page = page;
+                    }
+                }
+            }
+        });
+    }
 }
 
 fn memory_stat_panel(
@@ -2825,7 +2999,7 @@ fn history_chart(ui: &mut egui::Ui, data: &[(f32, f32)]) {
     let ram: Vec<_> = data.iter().map(|sample| sample.1).collect();
     draw_chart(
         ui,
-        &[("CPU", &cpu, secondary()), ("RAM", &ram, tertiary())],
+        &[("CPU", &cpu, teal()), ("RAM", &ram, blue())],
         100.,
         60,
         ChartUnits::Percent,
@@ -2837,7 +3011,7 @@ fn process_history_chart(ui: &mut egui::Ui, data: &VecDeque<(f32, f32)>, height:
     let ram: Vec<_> = data.iter().map(|sample| sample.1).collect();
     draw_chart_with_height(
         ui,
-        &[("CPU", &cpu, secondary()), ("RAM", &ram, tertiary())],
+        &[("CPU", &cpu, teal()), ("RAM", &ram, blue())],
         100.,
         1,
         ChartUnits::Percent,
@@ -2847,7 +3021,7 @@ fn process_history_chart(ui: &mut egui::Ui, data: &VecDeque<(f32, f32)>, height:
 
 fn memory_chart(ui: &mut egui::Ui, data: &VecDeque<(f32, f32)>, swap: bool) {
     let label = if swap { "Swap" } else { "RAM" };
-    let color = if swap { tertiary() } else { secondary() };
+    let color = if swap { purple() } else { blue() };
     let values: Vec<_> = data
         .iter()
         .map(|sample| if swap { sample.1 } else { sample.0 })
@@ -2863,7 +3037,7 @@ fn draw_chart(
     sample_interval_seconds: u64,
     units: ChartUnits,
 ) {
-    let height = ui.available_height().clamp(220., 360.);
+    let height = (ui.ctx().content_rect().height() - 772.).clamp(180., 340.);
     draw_chart_with_height(ui, series, y_max, sample_interval_seconds, units, height);
 }
 
@@ -2886,8 +3060,8 @@ fn draw_chart_with_height(
     painter.rect_filled(rect, 12., with_alpha(primary(), 108));
 
     let plot = Rect::from_min_max(
-        Pos2::new(rect.left() + 48., rect.top() + 12.),
-        Pos2::new(rect.right() - 12., rect.bottom() - 31.),
+        Pos2::new(rect.left() + 55., rect.top() + 24.),
+        Pos2::new(rect.right() - 18., rect.bottom() - 31.),
     );
     for tick in 0..=4 {
         let ratio = tick as f32 / 4.;
@@ -2927,6 +3101,7 @@ fn draw_chart_with_height(
         .max()
         .unwrap_or(0);
     let mut plotted = Vec::new();
+    let rise = reveal(ui, 0.12, 0.62);
     for (name, values, color) in series {
         if values.is_empty() {
             continue;
@@ -2934,34 +3109,28 @@ fn draw_chart_with_height(
         let points: Vec<_> = values
             .iter()
             .enumerate()
-            .map(|(index, value)| {
-                let x_ratio = index as f32 / values.len().saturating_sub(1).max(1) as f32;
-                let y_ratio = (value / y_max.max(f32::EPSILON)).clamp(0., 1.);
+            .map(|(i, v)| {
+                let t = if values.len() == 1 {
+                    1.
+                } else {
+                    i as f32 / (values.len() - 1) as f32
+                };
                 Pos2::new(
-                    plot.left() + plot.width() * x_ratio,
-                    plot.bottom() - plot.height() * y_ratio,
+                    plot.left() + plot.width() * t,
+                    plot.bottom()
+                        - plot.height() * (v / y_max.max(f32::EPSILON)).clamp(0., 1.) * rise,
                 )
             })
             .collect();
-        let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 68);
-        for pair in points.windows(2) {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    pair[0],
-                    pair[1],
-                    Pos2::new(pair[1].x, plot.bottom()),
-                    Pos2::new(pair[0].x, plot.bottom()),
-                ],
-                fill,
-                Stroke::NONE,
-            ));
-        }
-        painter.add(egui::Shape::line(points.clone(), Stroke::new(2., *color)));
+        area(&painter, &points, plot.bottom(), *color);
         plotted.push((*name, *values, *color, points));
     }
 
     let total_seconds = sample_count.saturating_sub(1) as u64 * sample_interval_seconds;
     for (ratio, elapsed) in [(0., total_seconds), (0.5, total_seconds / 2), (1., 0)] {
+        if elapsed == 0 && ratio < 1. {
+            continue;
+        }
         let x = plot.left() + plot.width() * ratio;
         let label = if elapsed == 0 {
             "Ahora".to_owned()
@@ -3143,4 +3312,58 @@ fn battery_info() -> (Option<u8>, bool) {
         return (capacity, status.trim() == "Charging");
     }
     (None, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_process_list_has_safe_scales() {
+        let scale = ProcessScale::new(&[], 0);
+        assert!(scale.cpu > 0. && scale.memory > 0 && scale.total > 0);
+    }
+
+    #[test]
+    fn chart_handles_startup_and_full_history() {
+        let ctx = egui::Context::default();
+        for n in [0, 1, 60, 120] {
+            let samples = vec![42.; n];
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(315.);
+                draw_chart_with_height(
+                    ui,
+                    &[("CPU", &samples, teal()), ("RAM", &samples, blue())],
+                    100.,
+                    1,
+                    ChartUnits::Percent,
+                    180.,
+                );
+            });
+            assert!(!out.shapes.is_empty());
+            for primitive in ctx.tessellate(out.shapes, out.pixels_per_point) {
+                if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
+                    assert!(mesh.is_valid());
+                    assert!(mesh.vertices.iter().all(|v| v.pos.is_finite()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn accents_respond_to_scheme_brightness() {
+        let initial = palette();
+        for bg in [Color32::BLACK, Color32::WHITE] {
+            install_palette(Palette {
+                primary: bg,
+                ..initial
+            });
+            let colors = [teal(), blue(), purple(), amber()];
+            assert_eq!(colors.into_iter().collect::<HashSet<_>>().len(), 4);
+            for c in colors {
+                assert_eq!(c.g() > 128, bg == Color32::BLACK);
+            }
+        }
+        install_palette(initial);
+    }
 }
