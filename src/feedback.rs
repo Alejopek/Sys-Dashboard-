@@ -101,7 +101,11 @@ impl Indicator {
             };
         };
         let t = start.elapsed().as_secs_f32() / 0.44;
-        let y = self.from + (self.target - self.from) * spring(t);
+        let y = if t >= 1. {
+            self.target
+        } else {
+            self.from + (self.target - self.from) * spring(t)
+        };
         if self.target != target {
             self.from = y;
             self.target = target;

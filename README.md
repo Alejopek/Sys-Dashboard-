@@ -37,7 +37,7 @@ Las preferencias se guardan automáticamente en SQLite. **Restablecer** pide con
 ## Requisitos para compilar
 
 - Rust 1.95 o posterior y Cargo (edición 2024).
-- Dependencias gráficas de egui: OpenGL, X11 o Wayland.
+- X11 o Wayland con Vulkan u OpenGL. SysDash prefiere la GPU de bajo consumo con Vulkan y reintenta con OpenGL si falla la inicialización. Para forzar OpenGL, ejecutá `SYSDASH_OPENGL=1 sys-dashboard`.
 
 ## Compilar y ejecutar
 

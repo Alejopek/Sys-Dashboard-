@@ -329,7 +329,7 @@ impl App {
         let total = self.system.total_memory();
         let used = self.system.used_memory();
         let free = self.system.free_memory();
-        let cache = meminfo_value("Cached").unwrap_or(0);
+        let cache = self.sample.cache;
         let swap = self.system.used_swap();
         let capacity = self.system.total_swap();
         Self::page_title(

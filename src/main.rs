@@ -210,7 +210,7 @@ struct ProcessRow {
     command: String,
     owner: String,
     parent: Option<u32>,
-    threads: usize,
+    threads: std::cell::OnceCell<usize>,
     cpu: f32,
     memory: u64,
     status: String,
@@ -219,6 +219,11 @@ struct ProcessRow {
     runtime: u64,
 }
 impl ProcessRow {
+    // Only a visible row, the drawer or an explicit thread sort needs another /proc read.
+    fn threads(&self) -> usize {
+        *self.threads.get_or_init(|| thread_count(self.pid))
+    }
+
     fn identity(&self) -> (u32, u64) {
         (self.pid, self.started)
     }
@@ -234,6 +239,7 @@ struct Sample {
     cpu: f32,
     ram_used: f64,
     ram_total: f64,
+    cache: u64,
     down: u64,
     up: u64,
 }
@@ -296,7 +302,7 @@ struct App {
     gpu_samples: Vec<GpuSample>,
     ping_ms: Option<f32>,
     jitter_ms: Option<f32>,
-    ping_rx: Receiver<(Option<f32>, Option<f32>)>,
+    ping_rx: Receiver<((Option<f32>, Option<f32>), Vec<String>)>,
     interfaces: Vec<String>,
 }
 
@@ -369,7 +375,7 @@ impl App {
         let networks = Networks::new_with_refreshed_list().expect("No se pudo leer la red");
         let disks =
             Disks::new_with_refreshed_list().unwrap_or_else(|_| Disks::new().expect("Discos"));
-        let gpus = Gpus::new_with_refreshed_list().unwrap_or_else(|_| Gpus::new().expect("GPU"));
+        let gpus = Gpus::new().expect("GPU");
         let components = Components::new().expect("Sensores");
         let users =
             Users::new_with_refreshed_list().unwrap_or_else(|_| Users::new().expect("Usuarios"));
@@ -407,7 +413,7 @@ impl App {
             })
             .unwrap_or_default();
         let history = history.into_iter().rev().collect();
-        let (ping_tx, ping_rx) = mpsc::channel();
+        let (ping_tx, ping_rx) = mpsc::sync_channel(1);
 
         let ping_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = std::sync::Arc::downgrade(&ping_enabled);
@@ -415,7 +421,7 @@ impl App {
             loop {
                 let Some(flag) = enabled.upgrade() else { break };
                 if flag.load(std::sync::atomic::Ordering::Relaxed)
-                    && ping_tx.send(ping_stats()).is_err()
+                    && ping_tx.send((ping_stats(), interface_addresses())).is_err()
                 {
                     break;
                 }
@@ -459,6 +465,7 @@ impl App {
                 cpu: 0.,
                 ram_used: 0.,
                 ram_total: 0.,
+                cache: 0,
                 down: 0,
                 up: 0,
             },
@@ -492,13 +499,49 @@ impl App {
             interfaces: interface_addresses(),
         }
     }
+    fn refresh_gpu(&mut self) {
+        self.gpus.refresh(true);
+        self.gpu_samples = self
+            .gpus
+            .iter()
+            .map(|gpu| GpuSample {
+                name: gpu
+                    .model()
+                    .or(gpu.vendor())
+                    .unwrap_or(tr("GPU desconocida", "Unknown GPU"))
+                    .to_owned(),
+                usage: gpu.usage(),
+                used_memory: gpu.used_memory(),
+                total_memory: gpu.total_memory(),
+            })
+            .collect();
+        let gpu_usage = self
+            .gpu_samples
+            .iter()
+            .filter_map(|g| g.usage)
+            .next()
+            .unwrap_or(0.);
+        self.gpu_history.push_back(gpu_usage);
+        if self.gpu_samples.iter().all(|g| g.usage.is_none())
+            && let Some(mhz) = views::gpu_clock()
+        {
+            self.gpu_frequency.push_back(mhz);
+        } else {
+            self.gpu_frequency.clear();
+        }
+        for h in [&mut self.gpu_history, &mut self.gpu_frequency] {
+            if h.len() > 120 {
+                h.pop_front();
+            }
+        }
+    }
     fn refresh(&mut self) {
         self.battery = battery_info();
         self.load = System::load_average().ok();
-        while let Ok((ping, jitter)) = self.ping_rx.try_recv() {
+        while let Ok(((ping, jitter), interfaces)) = self.ping_rx.try_recv() {
             self.ping_ms = ping;
             self.jitter_ms = jitter;
-            self.interfaces = interface_addresses();
+            self.interfaces = interfaces;
             for (sample, history) in [
                 (ping, &mut self.latency_history),
                 (jitter, &mut self.jitter_history),
@@ -538,8 +581,6 @@ impl App {
         self.system
             .refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, fields);
         self.networks.refresh(true);
-        self.disks.refresh(true);
-        self.gpus.refresh(true);
 
         self.users.refresh();
         let cpu = self.system.global_cpu_usage();
@@ -585,7 +626,7 @@ impl App {
                     },
                     owner,
                     parent: p.parent().map(|parent| parent.as_u32()),
-                    threads: thread_count(pid.as_u32()),
+                    threads: std::cell::OnceCell::new(),
                     cpu: p.cpu_usage() / cpu_scale,
                     memory: p.memory(),
                     status: format!("{:?}", p.status()),
@@ -606,43 +647,16 @@ impl App {
         }
         self.process_history
             .retain(|pid, _| active_pids.contains(pid));
-        self.gpu_samples = self
-            .gpus
-            .iter()
-            .map(|gpu| GpuSample {
-                name: gpu
-                    .model()
-                    .or(gpu.vendor())
-                    .unwrap_or(tr("GPU desconocida", "Unknown GPU"))
-                    .to_owned(),
-                usage: gpu.usage(),
-                used_memory: gpu.used_memory(),
-                total_memory: gpu.total_memory(),
-            })
-            .collect();
-        let gpu_usage = self
-            .gpu_samples
-            .iter()
-            .filter_map(|g| g.usage)
-            .next()
-            .unwrap_or(0.);
         self.sample = Sample {
             cpu,
             ram_used: used,
             ram_total: total,
+            cache: meminfo_value("Cached").unwrap_or(0),
             down,
             up,
         };
         self.cpu_history.push_back(cpu);
         self.cpu_history_detail.push_back(cpu);
-        self.gpu_history.push_back(gpu_usage);
-        if self.gpu_samples.iter().all(|g| g.usage.is_none())
-            && let Some(mhz) = views::gpu_clock()
-        {
-            self.gpu_frequency.push_back(mhz);
-        } else {
-            self.gpu_frequency.clear();
-        }
         self.memory_history
             .push_back((used as f32, self.system.used_swap() as f32 / 1_073_741_824.));
         if self.memory_history.len() > 120 {
@@ -653,8 +667,6 @@ impl App {
         }
         for values in [
             &mut self.cpu_history_detail,
-            &mut self.gpu_history,
-            &mut self.gpu_frequency,
             &mut self.download_history,
             &mut self.upload_history,
         ] {
@@ -839,7 +851,7 @@ impl App {
                 ProcessSort::Pid => a.pid.cmp(&b.pid),
                 ProcessSort::Name => a.name.cmp(&b.name),
                 ProcessSort::Arguments => a.command.cmp(&b.command),
-                ProcessSort::Threads => a.threads.cmp(&b.threads),
+                ProcessSort::Threads => a.threads().cmp(&b.threads()),
                 ProcessSort::Owner => a.owner.cmp(&b.owner),
             };
             if self.process_descending {
@@ -923,6 +935,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        input.max_texture_side = Some(input.max_texture_side.unwrap_or(2048).min(2048));
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0., 0., 0., 0.]
     }
@@ -976,9 +992,7 @@ impl eframe::App for App {
         ctx.request_repaint_after(if self.suspended {
             Duration::from_secs(1)
         } else {
-            interval
-                .saturating_sub(self.last_tick.elapsed())
-                .min(Duration::from_millis(500))
+            interval.saturating_sub(self.last_tick.elapsed())
         });
         let viewport = ui.max_rect();
         ui.painter().rect_filled(
@@ -1038,8 +1052,19 @@ impl eframe::App for App {
             )
             .show(ui, |ui| {
                 let entering = self.entered.is_none_or(|(p, _)| p != self.page);
-                if self.page == Page::Cpu && !self.suspended && (entering || due) {
-                    self.components.refresh(true);
+                if !self.suspended && (entering || due) {
+                    match self.page {
+                        Page::Cpu => {
+                            if entering {
+                                self.gpu_history.clear();
+                                self.gpu_frequency.clear();
+                            }
+                            self.components.refresh(true);
+                            self.refresh_gpu();
+                        }
+                        Page::Memory => self.disks.refresh(true),
+                        _ => {}
+                    }
                 }
                 if entering {
                     if self.entered.is_some() && self.sound {
@@ -1453,7 +1478,7 @@ impl App {
                                 compact_bytes(row.memory),
                                 heat(row.memory as f32 / scale.memory as f32),
                             ),
-                            (tr("Hilos", "Threads"), row.threads.to_string(), purple()),
+                            (tr("Hilos", "Threads"), row.threads().to_string(), purple()),
                             (tr("Usuario", "User"), row.owner.clone(), muted()),
                             (
                                 tr("Padre", "Parent"),
@@ -1848,7 +1873,7 @@ fn process_row(
         p.text(
             center(0.45),
             egui::Align2::LEFT_CENTER,
-            row.threads,
+            row.threads(),
             egui::FontId::monospace(13.),
             purple(),
         );
@@ -2146,6 +2171,9 @@ impl App {
                             egui::Sense::hover()
                         },
                     );
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
                     let hover = ui.ctx().animate_bool_with_time(
                         resp.id,
                         c.page.is_some() && resp.hovered(),
@@ -2209,15 +2237,7 @@ impl App {
                         area(&p, &points, r.top() + 94., c.color);
                     }
                     if c.level >= 0. && !matches!(c.icon, Icon::Network | Icon::Processes) {
-                        let progress = if self.prefs.reduce {
-                            c.level
-                        } else {
-                            ui.ctx().animate_value_with_time(
-                                resp.id.with(egui::IdSalt::new("level")),
-                                c.level,
-                                0.32,
-                            )
-                        };
+                        let progress = c.level;
                         p.rect_filled(
                             Rect::from_min_size(pos(16., 105.), Vec2::new(w, 4.)),
                             2.,
@@ -2723,7 +2743,7 @@ fn draw_chart_with_height(
         Vec2::new(ui.available_width(), height),
         egui::Sense::hover(),
     );
-    if ui.is_sizing_pass() {
+    if ui.is_sizing_pass() || !ui.is_rect_visible(rect) {
         return;
     }
     let painter = ui.painter_at(rect);
@@ -2957,14 +2977,21 @@ fn rolling_time(
     };
     let old = previous.format(fmt).to_string();
     let new = current.format(fmt).to_string();
-    let t = if settings::current().reduce || settings::paused() {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let t = if settings::current().reduce
+        || settings::paused()
+        || !ui.input(|i| i.focused)
+        || ui.ctx().memory(|m| m.top_modal_layer().is_some())
+    {
         1.
     } else {
-        (phase / 0.34).min(1.)
+        (phase / 0.24).min(1.)
     };
     let drop = 1. - (1. - t).powi(3);
     if t < 1. {
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        ui.ctx().request_repaint_after(Duration::from_millis(32));
     } else {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f32((1. - phase).max(0.001)));
@@ -3060,7 +3087,7 @@ fn clock_widget(ui: &mut egui::Ui) {
     });
 }
 fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("sys-dashboard")
             .with_icon(
@@ -3074,11 +3101,31 @@ fn main() -> eframe::Result {
             .with_min_inner_size([760., 600.]),
         ..Default::default()
     };
-    eframe::run_native(
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.power_preference =
+            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    }
+    let use_gl = std::env::var_os("SYSDASH_OPENGL").is_some();
+    if use_gl {
+        options.renderer = eframe::Renderer::Glow;
+    }
+    let result = eframe::run_native(
         "Sys Dashboard",
         options,
         Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
-    )
+    );
+    // winit only allows one event loop per process. Retry once with a fresh one.
+    if !use_gl && matches!(result, Err(eframe::Error::Wgpu(_))) {
+        use std::os::unix::process::CommandExt;
+        if let Ok(path) = std::env::current_exe() {
+            let error = std::process::Command::new(path)
+                .args(std::env::args_os().skip(1))
+                .env("SYSDASH_OPENGL", "1")
+                .exec();
+            eprintln!("OpenGL fallback failed: {error}");
+        }
+    }
+    result
 }
 
 fn battery_info() -> (Option<u8>, bool) {
@@ -3126,7 +3173,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(digits.len(), count);
-            if phase < 0.34 {
+            if phase < 0.24 {
                 assert!(digits[1].pos.y < digits[0].pos.y);
             }
         }
@@ -3149,7 +3196,8 @@ mod tests {
         app.refresh();
         let me = app.process_rows.iter().find(|r| r.pid == pid).unwrap();
         assert!(me.command.is_empty());
-        assert!(me.threads > 1);
+        assert!(me.threads.get().is_none());
+        assert!(me.threads() > 1);
         let key = me.identity();
         let stale = (pid, key.1.saturating_sub(1));
         app.process_history
