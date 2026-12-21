@@ -797,7 +797,9 @@ impl App {
         if button(
             ui,
             pause,
-            if self.paused {
+            if self.suspended && !self.paused {
+                tr("Pausa automática", "Auto-paused")
+            } else if self.paused {
                 tr("Reanudar", "Resume")
             } else {
                 tr("Pausar monitor", "Pause monitoring")
@@ -806,6 +808,7 @@ impl App {
             false,
         ) {
             self.paused = !self.paused;
+            ui.ctx().request_repaint();
         }
         for (i, (name, time)) in [
             (tr("Ahorro", "Power saver"), "3 s"),

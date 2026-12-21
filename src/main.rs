@@ -218,6 +218,11 @@ struct ProcessRow {
     written: u64,
     runtime: u64,
 }
+impl ProcessRow {
+    fn identity(&self) -> (u32, u64) {
+        (self.pid, self.started)
+    }
+}
 #[derive(Clone)]
 struct GpuSample {
     name: String,
@@ -284,10 +289,10 @@ struct App {
     process_sort: ProcessSort,
     process_descending: bool,
     process_filter: String,
-    selected_process: Option<u32>,
+    selected_process: Option<(u32, u64)>,
     process_drawer_open: bool,
     drawer_opened_at: Option<Instant>,
-    process_history: HashMap<u32, VecDeque<(f32, f32)>>,
+    process_history: HashMap<(u32, u64), VecDeque<(f32, f32)>>,
     gpu_samples: Vec<GpuSample>,
     ping_ms: Option<f32>,
     jitter_ms: Option<f32>,
@@ -360,15 +365,12 @@ impl App {
             .and_then(|metadata| metadata.modified().ok());
         let scheme = palette_path.as_deref().and_then(parse_system_palette);
         ctx.add_plugin(theme::Ink::default());
-        let mut system = System::new_all().expect("No se pudo inicializar sysinfo");
-        system.refresh_all();
-        let mut networks = Networks::new_with_refreshed_list().expect("No se pudo leer la red");
-        networks.refresh(true);
+        let system = System::new().expect("No se pudo inicializar sysinfo");
+        let networks = Networks::new_with_refreshed_list().expect("No se pudo leer la red");
         let disks =
             Disks::new_with_refreshed_list().unwrap_or_else(|_| Disks::new().expect("Discos"));
         let gpus = Gpus::new_with_refreshed_list().unwrap_or_else(|_| Gpus::new().expect("GPU"));
-        let components = Components::new_with_refreshed_list()
-            .unwrap_or_else(|_| Components::new().expect("Sensores"));
+        let components = Components::new().expect("Sensores");
         let users =
             Users::new_with_refreshed_list().unwrap_or_else(|_| Users::new().expect("Usuarios"));
         let db = Self::open_database();
@@ -521,12 +523,24 @@ impl App {
             }
         }
         self.system.refresh_memory();
+        // Only sample processes. Linux provides the thread count directly in stat.
+        let metadata = sysinfo::UpdateKind::OnlyIfNotSet;
+        let mut fields = sysinfo::ProcessRefreshKind::nothing()
+            .with_memory()
+            .with_cpu()
+            .with_disk_usage()
+            .with_exe(metadata)
+            .with_user(metadata)
+            .without_tasks();
+        if !self.prefs.private {
+            fields = fields.with_cmd(metadata);
+        }
         self.system
-            .refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            .refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, fields);
         self.networks.refresh(true);
         self.disks.refresh(true);
         self.gpus.refresh(true);
-        self.components.refresh(true);
+
         self.users.refresh();
         let cpu = self.system.global_cpu_usage();
         let cpu_scale = self.system.cpus().len().max(1) as f32;
@@ -571,7 +585,7 @@ impl App {
                     },
                     owner,
                     parent: p.parent().map(|parent| parent.as_u32()),
-                    threads: p.tasks().map(|tasks| tasks.len()).unwrap_or(1).max(1),
+                    threads: thread_count(pid.as_u32()),
                     cpu: p.cpu_usage() / cpu_scale,
                     memory: p.memory(),
                     status: format!("{:?}", p.status()),
@@ -581,14 +595,10 @@ impl App {
                 }
             })
             .collect();
-        let active_pids: HashSet<_> = self
-            .process_rows
-            .iter()
-            .map(|process| process.pid)
-            .collect();
+        let active_pids: HashSet<_> = self.process_rows.iter().map(ProcessRow::identity).collect();
         let total_memory = self.system.total_memory().max(1) as f32;
         for process in &self.process_rows {
-            let history = self.process_history.entry(process.pid).or_default();
+            let history = self.process_history.entry(process.identity()).or_default();
             history.push_back((process.cpu, process.memory as f32 * 100. / total_memory));
             if history.len() > 120 {
                 history.pop_front();
@@ -881,21 +891,32 @@ impl App {
                 }
                 process_header(ui, table_width, true);
                 let scale = ProcessScale::new(&rows, self.system.total_memory());
-                for row in &rows {
-                    if process_row(
-                        ui,
-                        row,
-                        true,
-                        self.selected_process == Some(row.pid),
-                        scale,
-                        self.process_history.get(&row.pid),
-                    ) {
-                        self.selected_process = Some(row.pid);
-                        self.confirm = None;
-                        self.process_drawer_open = true;
-                        self.drawer_opened_at = Some(Instant::now());
-                    }
+                // Preserve the scroll extent without constructing widgets for offscreen rows.
+                let stride = process_height(true) + ui.spacing().item_spacing.y;
+                let top = ui.cursor().top();
+                let start =
+                    (((ui.clip_rect().top() - top) / stride).floor() as usize).min(rows.len());
+                let end = (((ui.clip_rect().bottom() - top) / stride).ceil() as usize)
+                    .clamp(start, rows.len());
+                ui.add_space(start as f32 * stride);
+                for row in &rows[start..end] {
+                    ui.push_id(row.pid, |ui| {
+                        if process_row(
+                            ui,
+                            row,
+                            true,
+                            self.selected_process == Some(row.identity()),
+                            scale,
+                            self.process_history.get(&row.identity()),
+                        ) {
+                            self.selected_process = Some(row.identity());
+                            self.confirm = None;
+                            self.process_drawer_open = true;
+                            self.drawer_opened_at = Some(Instant::now());
+                        }
+                    });
                 }
+                ui.add_space((rows.len() - end) as f32 * stride);
             },
         );
     }
@@ -940,8 +961,9 @@ impl eframe::App for App {
         self.ping_enabled
             .store(!self.suspended, std::sync::atomic::Ordering::Relaxed);
         let interval = Duration::from_millis(self.prefs.interval());
-        if self.sample_times.is_empty() || (!self.suspended && self.last_tick.elapsed() >= interval)
-        {
+        let due = self.sample_times.is_empty()
+            || (!self.suspended && self.last_tick.elapsed() >= interval);
+        if due {
             self.refresh();
             self.last_tick = Instant::now();
             self.sample_times.push_back(self.last_tick);
@@ -1015,7 +1037,11 @@ impl eframe::App for App {
                     }),
             )
             .show(ui, |ui| {
-                if self.entered.is_none_or(|(p, _)| p != self.page) {
+                let entering = self.entered.is_none_or(|(p, _)| p != self.page);
+                if self.page == Page::Cpu && !self.suspended && (entering || due) {
+                    self.components.refresh(true);
+                }
+                if entering {
                     if self.entered.is_some() && self.sound {
                         feedback::play(Cue::Navigate);
                     }
@@ -1184,20 +1210,16 @@ impl eframe::App for App {
                                     });
                                     ui.add_space(8.);
                                     let mut list: Vec<_> = self.process_rows.iter().collect();
-                                    if self.memory_view {
-                                        list.sort_by(|a, b| {
-                                            b.memory
-                                                .cmp(&a.memory)
-                                                .then_with(|| b.cpu.total_cmp(&a.cpu))
-                                        });
-                                    } else {
-                                        list.sort_by(|a, b| {
-                                            b.cpu
-                                                .total_cmp(&a.cpu)
-                                                .then_with(|| b.memory.cmp(&a.memory))
-                                        });
+                                    let rank=|a:&&ProcessRow,b:&&ProcessRow|{
+                                        let cpu=b.cpu.total_cmp(&a.cpu);
+                                        let ram=b.memory.cmp(&a.memory);
+                                        (if self.memory_view{ram.then(cpu)}else{cpu.then(ram)}).then(a.pid.cmp(&b.pid))
+                                    };
+                                    if list.len()>5{
+                                        list.select_nth_unstable_by(5,rank);
+                                        list.truncate(5);
                                     }
-                                    list.truncate(5);
+                                    list.sort_unstable_by(rank);
                                     process_header(ui, ui.available_width(), false);
                                     let scale =
                                         ProcessScale::new(&list, self.system.total_memory());
@@ -1206,11 +1228,11 @@ impl eframe::App for App {
                                             ui,
                                             row,
                                             false,
-                                            self.selected_process == Some(row.pid),
+                                            self.selected_process == Some(row.identity()),
                                             scale,
-                                            self.process_history.get(&row.pid),
+                                            self.process_history.get(&row.identity()),
                                         ) {
-                                            self.selected_process = Some(row.pid);
+                                            self.selected_process = Some(row.identity());
                                             self.confirm = None;
                                             self.process_drawer_open = true;
                                             self.drawer_opened_at = Some(Instant::now());
@@ -1293,7 +1315,7 @@ impl App {
         }
         let Some(row) = self
             .selected_process
-            .and_then(|pid| self.process_rows.iter().find(|row| row.pid == pid))
+            .and_then(|key| self.process_rows.iter().find(|row| row.identity() == key))
             .cloned()
         else {
             self.process_drawer_open = false;
@@ -1538,7 +1560,7 @@ impl App {
                                 .size(14.)
                                 .strong(),
                             );
-                            let history = self.process_history.get(&row.pid);
+                            let history = self.process_history.get(&row.identity());
                             if let Some(history) = history {
                                 let graph_height = (content_rect.height() - 475.).clamp(156., 280.);
                                 process_history_chart(ui, history, graph_height);
@@ -1655,60 +1677,30 @@ fn panel_icon(
     title: &str,
     kind: Icon,
     color: Color32,
-    add: impl FnMut(&mut egui::Ui),
+    add: impl FnOnce(&mut egui::Ui),
 ) {
-    panel_icon_with_min_height(ui, title, kind, color, 0., add);
-}
-
-fn panel_icon_with_min_height(
-    ui: &mut egui::Ui,
-    title: &str,
-    kind: Icon,
-    color: Color32,
-    min_content_height: f32,
-    mut add: impl FnMut(&mut egui::Ui),
-) {
-    let panel_id = ui.next_auto_id();
     let width = ui.available_width();
-    let content_rect = Rect::from_min_size(
-        ui.cursor().min + Vec2::splat(16.),
-        Vec2::new((width - 32.).max(1.), 16_384.),
-    );
-    let mut measure = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(content_rect)
-            .layout(egui::Layout::top_down(egui::Align::Min))
-            .id_salt(("glass-measure", panel_id))
-            .invisible()
-            .sizing_pass(),
-    );
-    add(&mut measure);
-    let content_height = measure.min_rect().height().max(min_content_height);
-
-    let height = 16. + 24. + 10. + content_height + 16.;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
-    paint_glass_surface(ui, rect, 22.);
-
-    let inner = rect.shrink(16.);
-    let mut content = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(egui::Layout::top_down(egui::Align::Min))
-            .id_salt(("glass-content", panel_id)),
-    );
-    content.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .color(secondary())
-                .size(17.)
-                .strong(),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            icon(ui, kind, color, 16.);
+    egui::Frame::new()
+        .inner_margin(16.)
+        .corner_radius(22.)
+        .fill(glass())
+        .stroke(Stroke::new(1.2, glass_border()))
+        .show(ui, |content| {
+            content.set_width((width - 34.4).max(1.));
+            content.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .color(secondary())
+                        .size(17.)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    icon(ui, kind, color, 16.);
+                });
+            });
+            content.add_space(10.);
+            add(content);
         });
-    });
-    content.add_space(10.);
-    add(&mut content);
 }
 
 fn paint_glass_surface(ui: &egui::Ui, rect: Rect, rounding: f32) {
@@ -1772,6 +1764,15 @@ fn process_header(ui: &mut egui::Ui, width: f32, full: bool) {
     header(0.79, tr("Memoria", "Memory"), secondary());
 }
 
+fn process_height(full: bool) -> f32 {
+    if settings::current().compact {
+        40.
+    } else if full {
+        55.
+    } else {
+        46.
+    }
+}
 fn process_row(
     ui: &mut egui::Ui,
     row: &ProcessRow,
@@ -1781,19 +1782,8 @@ fn process_row(
     history: Option<&VecDeque<(f32, f32)>>,
 ) -> bool {
     let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(
-        Vec2::new(
-            w,
-            if settings::current().compact {
-                40.
-            } else if full {
-                55.
-            } else {
-                46.
-            },
-        ),
-        egui::Sense::click(),
-    );
+    let (r, resp) =
+        ui.allocate_exact_size(Vec2::new(w, process_height(full)), egui::Sense::click());
     if ui.is_sizing_pass() || !ui.is_rect_visible(r) {
         return false;
     }
@@ -1934,6 +1924,21 @@ fn sort_label(sort: ProcessSort) -> &'static str {
     }
 }
 
+fn thread_count(pid: u32) -> usize {
+    // Field 20 follows the parenthesized executable name, which may contain spaces or ")".
+    std::fs::read(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let end = stat.iter().rposition(|&b| b == b')')?;
+            std::str::from_utf8(&stat[end + 1..])
+                .ok()?
+                .split_ascii_whitespace()
+                .nth(17)?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(1)
+}
 fn process_program(process: &sysinfo::Process) -> String {
     let name = process.name().to_string_lossy().trim().to_owned();
     if !name.is_empty() {
@@ -2959,7 +2964,7 @@ fn rolling_time(
     };
     let drop = 1. - (1. - t).powi(3);
     if t < 1. {
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
     } else {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f32((1. - phase).max(0.001)));
@@ -3136,6 +3141,26 @@ mod tests {
         assert!(heat(1.).r() > heat(1.).g());
     }
 
+    #[test]
+    fn refresh_tracks_process_identity_and_privacy() {
+        let mut app = App::new(&egui::Context::default());
+        let pid = std::process::id();
+        app.prefs.private = true;
+        app.refresh();
+        let me = app.process_rows.iter().find(|r| r.pid == pid).unwrap();
+        assert!(me.command.is_empty());
+        assert!(me.threads > 1);
+        let key = me.identity();
+        let stale = (pid, key.1.saturating_sub(1));
+        app.process_history
+            .insert(stale, VecDeque::from([(42., 1.)]));
+        app.prefs.private = false;
+        app.refresh();
+        let me = app.process_rows.iter().find(|r| r.pid == pid).unwrap();
+        assert!(!me.command.is_empty());
+        assert!(!app.process_history.contains_key(&stale));
+        assert_eq!(app.process_history[&key].len(), 2);
+    }
     #[test]
     fn empty_process_list_has_safe_scales() {
         let scale = ProcessScale::new(&[], 0);
