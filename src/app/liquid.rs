@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Color32, Icon, Pos2, Rect, Stroke, Vec2, egui, paint_icon, primary, secondary, settings,
+    tertiary, tr, with_alpha,
+};
 use std::f32::consts::FRAC_PI_2;
 
 // A damped spring preserves velocity when the user reverses midway.
@@ -43,8 +46,8 @@ impl SidebarMotion {
 }
 
 pub fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
-    let icon =
-        eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).expect("logo PNG");
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/logo.png"))
+        .expect("logo PNG");
     ctx.load_texture(
         "SysDash",
         egui::ColorImage::from_rgba_unmultiplied(
@@ -295,6 +298,69 @@ pub fn resource_selector(ui: &mut egui::Ui, memory: &mut bool) {
     }
 }
 
+// A solid right rail with concave corners and a flexible lip along its seam.
+pub fn drawer(ui: &egui::Ui, rect: Rect, velocity: f32) {
+    let x = rect.left();
+    let bend = 28.;
+    let mut edge = Vec::new();
+    let lip = rect.center().y;
+    let stretch = (velocity.abs() * 1.6).min(20.);
+    for i in 0..=SEGMENTS {
+        let a = i as f32 / SEGMENTS as f32 * FRAC_PI_2;
+        edge.push(Pos2::new(
+            x - bend + bend * a.sin(),
+            rect.top() + 10. + bend * (1. - a.cos()),
+        ));
+    }
+    for i in 0..=32 {
+        let u = i as f32 / 32.;
+        let bulge = (u * std::f32::consts::PI).sin().powi(2);
+        edge.push(Pos2::new(
+            x - (14. + stretch) * bulge,
+            lip + (u - 0.5) * (104. + stretch),
+        ));
+    }
+    for i in 0..=SEGMENTS {
+        let a = i as f32 / SEGMENTS as f32 * FRAC_PI_2;
+        edge.push(Pos2::new(
+            x - bend + bend * a.cos(),
+            rect.bottom() - 10. - bend * (1. - a.sin()),
+        ));
+    }
+    let fill = primary().lerp_to_gamma(tertiary(), 0.105);
+    let p = ui.painter();
+    let mut mesh = egui::Mesh::default();
+    for (i, pt) in edge.iter().enumerate() {
+        mesh.colored_vertex(*pt, fill);
+        mesh.colored_vertex(Pos2::new(rect.right(), pt.y), fill);
+        let k = i as u32 * 2;
+        if k > 0 {
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k, k - 1, k + 1);
+        }
+    }
+    p.add(mesh);
+    for y in [rect.top(), rect.bottom() - 10.] {
+        p.rect_filled(
+            Rect::from_min_size(Pos2::new(x - bend, y), Vec2::new(rect.width() + bend, 10.)),
+            0.,
+            fill,
+        );
+    }
+    p.add(egui::Shape::line(
+        edge,
+        Stroke::new(1., with_alpha(tertiary(), 70)),
+    ));
+    p.rect_filled(
+        Rect::from_center_size(
+            Pos2::new(x - 4. - stretch * 0.6, lip),
+            Vec2::new(4., 32. + stretch),
+        ),
+        2.,
+        tertiary(),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,67 +455,4 @@ mod tests {
         assert_eq!(click(false, 30.), None);
         assert_eq!(click(false, 182.), Some(true));
     }
-}
-
-// A solid right rail with concave corners and a flexible lip along its seam.
-pub fn drawer(ui: &egui::Ui, rect: Rect, velocity: f32) {
-    let x = rect.left();
-    let bend = 28.;
-    let mut edge = Vec::new();
-    let lip = rect.center().y;
-    let stretch = (velocity.abs() * 1.6).min(20.);
-    for i in 0..=SEGMENTS {
-        let a = i as f32 / SEGMENTS as f32 * FRAC_PI_2;
-        edge.push(Pos2::new(
-            x - bend + bend * a.sin(),
-            rect.top() + 10. + bend * (1. - a.cos()),
-        ));
-    }
-    for i in 0..=32 {
-        let u = i as f32 / 32.;
-        let bulge = (u * std::f32::consts::PI).sin().powi(2);
-        edge.push(Pos2::new(
-            x - (14. + stretch) * bulge,
-            lip + (u - 0.5) * (104. + stretch),
-        ));
-    }
-    for i in 0..=SEGMENTS {
-        let a = i as f32 / SEGMENTS as f32 * FRAC_PI_2;
-        edge.push(Pos2::new(
-            x - bend + bend * a.cos(),
-            rect.bottom() - 10. - bend * (1. - a.sin()),
-        ));
-    }
-    let fill = primary().lerp_to_gamma(tertiary(), 0.105);
-    let p = ui.painter();
-    let mut mesh = egui::Mesh::default();
-    for (i, pt) in edge.iter().enumerate() {
-        mesh.colored_vertex(*pt, fill);
-        mesh.colored_vertex(Pos2::new(rect.right(), pt.y), fill);
-        let k = i as u32 * 2;
-        if k > 0 {
-            mesh.add_triangle(k - 2, k - 1, k);
-            mesh.add_triangle(k, k - 1, k + 1);
-        }
-    }
-    p.add(mesh);
-    for y in [rect.top(), rect.bottom() - 10.] {
-        p.rect_filled(
-            Rect::from_min_size(Pos2::new(x - bend, y), Vec2::new(rect.width() + bend, 10.)),
-            0.,
-            fill,
-        );
-    }
-    p.add(egui::Shape::line(
-        edge,
-        Stroke::new(1., with_alpha(tertiary(), 70)),
-    ));
-    p.rect_filled(
-        Rect::from_center_size(
-            Pos2::new(x - 4. - stretch * 0.6, lip),
-            Vec2::new(4., 32. + stretch),
-        ),
-        2.,
-        tertiary(),
-    );
 }

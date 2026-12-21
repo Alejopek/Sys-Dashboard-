@@ -52,3 +52,26 @@ La base SQLite se guarda en `~/.local/share/sys-dashboard/database.sqlite` (o en
 ## Arch Linux
 
 El paquete `PKGBUILD` compila e instala el ejecutable Rust directamente, sin Node.js ni Electron.
+
+## Organización del código
+
+`src/main.rs` prepara la ventana y el motor gráfico. `src/app.rs` inicializa el estado compartido de SysDash. Los módulos de `src/app/` se reparten el resto del trabajo.
+
+| Para cambiar | Empezá por |
+| --- | --- |
+| Navegación, ciclo de actualización y distribución de páginas | `shell.rs` |
+| Panel general y páginas de hardware | `dashboard.rs`, `views/` |
+| Lista de procesos, filtros y detalle individual | `processes.rs`, `drawer.rs` |
+| Muestreo, lecturas de Linux y consultas de red en segundo plano | `sampling.rs`, `sensors.rs`, `network_probe.rs` |
+| Base de datos e historial persistente | `database.rs` |
+| Configuración, controles y preferencias | `settings.rs`, `settings/` |
+| Gráficos, tarjetas, reloj, iconos y unidades | `charts.rs`, `widgets.rs`, `clock.rs`, `icons.rs`, `format.rs` |
+| Paleta, cambios de tema, animaciones y sonido | `palette.rs`, `theme.rs`, `liquid.rs`, `feedback.rs` |
+
+Las pruebas unitarias están junto al código que cubren. Durante las pruebas, la aplicación usa SQLite en memoria. Para revisar los cambios localmente, ejecutá los siguientes comandos.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets
+cargo test --locked
+```

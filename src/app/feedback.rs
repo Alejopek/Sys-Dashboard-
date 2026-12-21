@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    App, Instant, Page, Rect, Vec2, database, egui, liquid, muted, paint_icon, primary, secondary,
+    settings, tertiary, tr, with_alpha,
+};
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -225,10 +228,7 @@ impl App {
                 if self.sound {
                     play(Cue::Enable);
                 }
-                if let Err(e) = self.db.execute(
-                    "INSERT OR REPLACE INTO settings(key,value) VALUES ('sound',?1)",
-                    [self.sound],
-                ) {
+                if let Err(e) = database::save_flag(&self.db, "sound", self.sound) {
                     self.error = Some(e.to_string());
                 }
             }
@@ -298,7 +298,8 @@ mod tests {
                 .cycle()
                 .take(110)
             {
-                let pos = Pos2::new(27., 25. + 53. * i as f32 + if i == 4 { 10. } else { 0. });
+                let pos =
+                    egui::Pos2::new(27., 25. + 53. * i as f32 + if i == 4 { 10. } else { 0. });
                 for pressed in [None, Some(true), Some(false)] {
                     let mut events = vec![egui::Event::PointerMoved(pos)];
                     if let Some(pressed) = pressed {
@@ -337,8 +338,10 @@ mod tests {
         for cue in [Cue::Navigate, Cue::Open, Cue::Close, Cue::Enable] {
             let data = tone(cue);
             let peak = data
-                .chunks_exact(2)
-                .map(|s| i16::from_le_bytes([s[0], s[1]]).abs())
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|s| i16::from_le_bytes(*s).abs())
                 .max()
                 .unwrap();
             assert!((900..3000).contains(&peak));

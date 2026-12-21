@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    App, Color32, Palette, Pos2, Rect, Stroke, Vec2, database, egui, palette, secondary, tertiary,
+    tr, with_alpha,
+};
 use egui::epaint::ClippedShape;
 
 impl Palette {
@@ -96,10 +99,7 @@ impl App {
             return;
         }
         self.light = light;
-        if let Err(err) = self.db.execute(
-            "INSERT OR REPLACE INTO settings(key,value) VALUES('light',?1)",
-            [self.light],
-        ) {
+        if let Err(err) = database::save_flag(&self.db, "light", self.light) {
             self.error = Some(err.to_string());
         }
         if !self.prefs.reduce {
