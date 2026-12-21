@@ -8,6 +8,7 @@ Panel de monitoreo del sistema de escritorio, implementado en Rust. La aplicaci�
 
 - Tarjetas de CPU, memoria y red con acceso directo a sus gráficos.
 - Colores de Caelestia y acentos diferenciados para cada recurso.
+- Barra lateral integrada al marco. Usá el botón junto a SysDash para contraerla y el logo para expandirla.
 - Historial por núcleo lógico con carga y frecuencia. Si el controlador no informa el uso de GPU, se muestra su frecuencia cuando está disponible.
 - Gráficos de RAM y swap con escala ajustada al intervalo visible. Los discos muestran su ocupación y espacio libre. Los montajes de solo lectura se listan por separado.
 - Tráfico de red, ping, jitter y totales por interfaz. Hacé clic en una interfaz para copiar la IP.
@@ -30,6 +31,8 @@ Los sonidos de navegación y de apertura y cierre de detalles se pueden silencia
 ```sh
 cargo run --release
 ```
+
+Para instalar o actualizar el ejecutable, el lanzador y los íconos en tu perfil de Linux, ejecutá `./install-local.sh`. El lanzador de usuario abre `~/.local/lib/sys-dashboard/sys-dashboard` y tiene prioridad sobre el del sistema.
 
 La base SQLite se guarda en `~/.local/share/sys-dashboard/database.sqlite` (o en el directorio de datos local equivalente del sistema).
 

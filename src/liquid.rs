@@ -1,0 +1,309 @@
+use super::*;
+use std::f32::consts::FRAC_PI_2;
+
+pub fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let icon =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).expect("logo PNG");
+    ctx.load_texture(
+        "SysDash",
+        egui::ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        ),
+        egui::TextureOptions::LINEAR,
+    )
+}
+
+pub fn sidebar_header(
+    ui: &mut egui::Ui,
+    texture: egui::TextureId,
+    open: f32,
+    collapsed: bool,
+) -> Option<bool> {
+    let mut requested = None;
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 76.), egui::Sense::hover());
+    let p = ui.painter();
+    let center = r.left_center() + Vec2::new(30. - open * 2., 0.);
+    let logo = Rect::from_center_size(center, Vec2::splat(46.));
+    let expandable = collapsed && open < 0.5;
+    let hover = if expandable {
+        let resp = ui
+            .interact(
+                logo,
+                ui.scope_id().with(egui::IdSalt::new("expand")),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Expandir barra lateral");
+        if resp.clicked() {
+            requested = Some(false);
+        }
+        resp.hovered()
+    } else {
+        false
+    };
+    let lift = ui
+        .ctx()
+        .animate_bool_with_time(egui::Id::unique("logo-hover"), hover, 0.16);
+    if primary().g() > 128 {
+        p.rect_filled(logo.expand(1.), 14., Color32::from_rgb(30, 30, 46));
+    }
+    p.image(
+        texture,
+        logo.expand(lift * 2.),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+        Color32::WHITE,
+    );
+    if open > 0.78 {
+        let mut ink = p.clone();
+        ink.multiply_opacity(((open - 0.78) / 0.22).min(1.));
+        ink.text(
+            r.left_center() + Vec2::new(57., 0.),
+            egui::Align2::LEFT_CENTER,
+            "SysDash",
+            egui::FontId::proportional(if r.width() < 180. { 17. } else { 20. }),
+            secondary(),
+        );
+        let button =
+            Rect::from_center_size(r.right_center() - Vec2::new(18., 0.), Vec2::splat(34.));
+        let resp = ui
+            .interact(
+                button,
+                ui.scope_id().with(egui::IdSalt::new("collapse")),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Contraer barra lateral");
+        ink.circle_filled(
+            button.center(),
+            17.,
+            with_alpha(tertiary(), if resp.hovered() { 54 } else { 19 }),
+        );
+        paint_icon(ui, Icon::SidebarCollapse, tertiary(), button.shrink(6.));
+        if resp.clicked() {
+            requested = Some(true);
+        }
+    }
+    ui.add_space(20.);
+    requested
+}
+
+#[derive(Clone, Copy)]
+pub struct Tab {
+    pub center: f32,
+    pub stretch: f32,
+}
+
+// The inner and outer contours form a single strip. The two reverse arcs
+// join the selected row tangentially to the content well.
+const SEGMENTS: usize = 14;
+const ARC: usize = SEGMENTS + 1;
+fn contours(r: Rect, width: f32, tab: Tab) -> Vec<(Pos2, Pos2)> {
+    let x = r.left() + width;
+    let right = r.right() - 10.;
+    let top = r.top() + 10.;
+    let bottom = r.bottom() - 10.;
+    let radius = 28.;
+    let mut edges = Vec::with_capacity(8 * ARC);
+    let mut arc = |cx: f32, cy: f32, rad: f32, start: f32, end: f32, corner: Option<Pos2>| {
+        for i in 0..=SEGMENTS {
+            let angle = FRAC_PI_2 * (start + (end - start) * i as f32 / SEGMENTS as f32);
+            let pt = Pos2::new(cx, cy) + Vec2::angled(angle) * rad;
+            edges.push((pt, corner.unwrap_or(Pos2::new(r.left(), pt.y))));
+        }
+    };
+    arc(x + radius, top + radius, radius, 3., 2., Some(r.left_top()));
+    let bend = 17.;
+    let h = 24. + tab.stretch;
+    let left = r.left() + 10. + tab.stretch * 0.9;
+    let y = tab
+        .center
+        .clamp(top + radius + h + bend, bottom - radius - h - bend);
+    arc(x - bend, y - h - bend, bend, 0., 1., None);
+    arc(left + 24., y - h + 24., 24., 3., 2., None);
+    arc(left + 24., y + h - 24., 24., 2., 1., None);
+    arc(x - bend, y + h + bend, bend, 3., 4., None);
+    arc(
+        x + radius,
+        bottom - radius,
+        radius,
+        2.,
+        1.,
+        Some(r.left_bottom()),
+    );
+    arc(
+        right - radius,
+        bottom - radius,
+        radius,
+        1.,
+        0.,
+        Some(r.right_bottom()),
+    );
+    arc(
+        right - radius,
+        top + radius,
+        radius,
+        0.,
+        -1.,
+        Some(r.right_top()),
+    );
+    edges
+}
+
+pub fn frame(r: Rect, width: f32, tab: Tab) -> egui::Shape {
+    let edges = contours(r, width, tab);
+    let mut mesh = egui::Mesh::default();
+    let tint = primary().lerp_to_gamma(tertiary(), 0.105);
+    for &(inside, outside) in &edges {
+        mesh.colored_vertex(inside, with_alpha(tint, 240));
+        mesh.colored_vertex(
+            outside,
+            with_alpha(primary().lerp_to_gamma(tertiary(), 0.055), 236),
+        );
+    }
+    for i in 0..edges.len() {
+        let a = (2 * i) as u32;
+        let b = (2 * ((i + 1) % edges.len())) as u32;
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(b, a + 1, b + 1);
+    }
+    let mut glow = egui::Mesh::default();
+    for (i, (pt, _)) in edges[ARC..5 * ARC].iter().enumerate() {
+        let strength = 1. - ((pt.y - tab.center).abs() - 24. - tab.stretch).max(0.) / 17.;
+        glow.colored_vertex(*pt, with_alpha(tertiary(), (strength * 49.) as u8));
+        glow.colored_vertex(
+            Pos2::new(r.left() + width + 18., pt.y),
+            Color32::TRANSPARENT,
+        );
+        if i > 0 {
+            let k = i as u32 * 2;
+            glow.add_triangle(k - 2, k - 1, k);
+            glow.add_triangle(k, k - 1, k + 1);
+        }
+    }
+    egui::Shape::Vec(vec![
+        mesh.into(),
+        glow.into(),
+        egui::Shape::closed_line(
+            edges.into_iter().map(|e| e.0).collect(),
+            Stroke::new(1., with_alpha(tertiary(), 68)),
+        ),
+    ])
+}
+
+pub fn resource_selector(ui: &mut egui::Ui, memory: &mut bool) {
+    let (r, response) = ui.allocate_exact_size(Vec2::new(116., 32.), egui::Sense::hover());
+    if ui.is_sizing_pass() {
+        return;
+    }
+    let p = ui.painter();
+    p.rect_filled(r, 16., with_alpha(secondary(), 18));
+    let t = ui.ctx().animate_bool_with_time_and_easing(
+        response.id,
+        *memory,
+        0.32,
+        egui::emath::easing::cubic_in_out,
+    );
+    let stretch = 4. * t * (1. - t);
+    let center = r.left_center() + Vec2::new(29. + 58. * t, 0.);
+    p.rect_filled(
+        Rect::from_center_size(center, Vec2::new(54. + 23. * stretch, 26. - 4. * stretch)),
+        13.,
+        tertiary(),
+    );
+    for (i, label) in ["CPU", "RAM"].iter().enumerate() {
+        let pos = r.left_center() + Vec2::new(29. + 58. * i as f32, 0.);
+        let hit = ui
+            .interact(
+                Rect::from_center_size(pos, Vec2::new(58., 32.)),
+                response.id.with(egui::IdSalt::new(i)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if hit.clicked() {
+            *memory = i == 1;
+        }
+        p.text(
+            pos,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(13.),
+            if (pos.x - center.x).abs() < 27. + 11.5 * stretch {
+                primary()
+            } else {
+                secondary()
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_preserves_inverted_corners() {
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(760., 600.));
+        for width in [80., 140., 220.] {
+            for center in [90., 134., 355., 405.] {
+                for stretch in [0., 7., 13.3] {
+                    let tab = Tab { center, stretch };
+                    let path = contours(r, width, tab);
+                    assert!(
+                        path.iter()
+                            .all(|(pt, outer)| r.contains(*pt) && r.contains(*outer))
+                    );
+                    assert!(
+                        path[..6 * ARC]
+                            .windows(2)
+                            .all(|pair| pair[0].0.y <= pair[1].0.y + 0.001)
+                    );
+                    assert!((path[ARC].0.x - width).abs() < 0.001);
+                    assert!((path[5 * ARC - 1].0.x - width).abs() < 0.001);
+                    assert!(path[3 * ARC].0.x < width - 40.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn logo_expands_and_only_the_extended_button_collapses() {
+        let ctx = egui::Context::default();
+        let logo = load_logo(&ctx);
+        let click = |collapsed: bool, x: f32| {
+            let mut action = None;
+            for pressed in [None, Some(true), Some(false)] {
+                let pos = Pos2::new(x, 38.);
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if let Some(pressed) = pressed {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(if collapsed { 60. } else { 200. });
+                        action = sidebar_header(
+                            ui,
+                            logo.id(),
+                            if collapsed { 0. } else { 1. },
+                            collapsed,
+                        )
+                        .or(action);
+                    },
+                );
+            }
+            action
+        };
+        assert_eq!(click(true, 30.), Some(false));
+        assert_eq!(click(false, 30.), None);
+        assert_eq!(click(false, 182.), Some(true));
+    }
+}

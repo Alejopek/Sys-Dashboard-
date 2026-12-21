@@ -2,7 +2,8 @@
 Name=Sys Dashboard
 Comment=Monitor de sistema en tiempo real
 Exec=sys-dashboard
-Icon=utilities-system-monitor
+Icon=sys-dashboard
+StartupWMClass=sys-dashboard
 Type=Application
 Terminal=false
 Categories=System;Monitor;

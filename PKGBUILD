@@ -22,5 +22,9 @@ build() {
 package() {
   cd "${_srcname}"
   install -Dm755 target/release/sys-dashboard "$pkgdir/usr/bin/sys-dashboard"
+  if [[ -d assets/hicolor ]]; then
+    install -d "$pkgdir/usr/share/icons"
+    cp -r assets/hicolor "$pkgdir/usr/share/icons/"
+  fi
   install -Dm644 sys-dashboard.desktop "$pkgdir/usr/share/applications/sys-dashboard.desktop"
 }

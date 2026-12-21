@@ -87,12 +87,15 @@ pub struct Indicator {
     started: Option<Instant>,
 }
 impl Indicator {
-    fn position(&mut self, ui: &egui::Ui, target: f32) -> f32 {
+    fn position(&mut self, ui: &egui::Ui, target: f32) -> liquid::Tab {
         let Some(start) = self.started else {
             self.target = target;
             self.from = target;
             self.started = Some(Instant::now());
-            return target;
+            return liquid::Tab {
+                center: target,
+                stretch: 0.,
+            };
         };
         let t = start.elapsed().as_secs_f32() / 0.44;
         let y = self.from + (self.target - self.from) * spring(t);
@@ -104,14 +107,20 @@ impl Indicator {
         if (t < 1. && self.from != self.target) || y != target {
             ui.ctx().request_repaint();
         }
-        y
+        let stretch = (self.target - self.from).abs().min(95.)
+            * 0.14
+            * (t.min(1.) * std::f32::consts::PI).sin().max(0.);
+        liquid::Tab { center: y, stretch }
     }
 }
 
 impl App {
-    pub fn navigation(&mut self, ui: &mut egui::Ui, compact: bool) {
+    pub fn navigation(&mut self, ui: &mut egui::Ui, open: f32) -> liquid::Tab {
+        let compact = open < 0.48;
+        let mut label_ink = ui.painter().clone();
+        label_ink.multiply_opacity(((open - 0.48) / 0.45).clamp(0., 1.));
         let p = ui.painter().clone();
-        let layer = p.add(egui::Shape::Noop);
+        let mut tab = None;
         for (page, kind, label) in [
             (Page::General, Icon::Dashboard, "General"),
             (Page::Cpu, Icon::Cpu, "CPU"),
@@ -119,50 +128,35 @@ impl App {
             (Page::Network, Icon::Network, "Red"),
             (Page::Processes, Icon::Processes, "Procesos"),
         ] {
-            if page == Page::Processes && !compact {
-                ui.add_space(16.);
-                ui.label(egui::RichText::new("SISTEMA").color(muted()).size(12.));
-                ui.add_space(8.);
+            if page == Page::Processes {
+                ui.add_space(10.);
             }
             let (r, resp) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.), egui::Sense::click());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), egui::Sense::click());
             let active = page == self.page;
             let hover = ui
                 .ctx()
                 .animate_bool_with_time(resp.id, resp.hovered(), 0.14);
             if active {
-                let y = self.indicator.position(ui, r.center().y);
-                let cursor = r.translate(Vec2::new(0., y - r.center().y));
-                p.set(
-                    layer,
-                    egui::Shape::rect_filled(cursor, 13., with_alpha(tertiary(), 52)),
-                );
-                p.rect_filled(
-                    Rect::from_center_size(
-                        cursor.left_center() + Vec2::new(3., 0.),
-                        Vec2::new(3., 19.),
-                    ),
-                    2.,
-                    tertiary(),
-                );
+                tab = Some(self.indicator.position(ui, r.center().y));
             } else if hover > 0. {
-                p.rect_filled(r, 13., with_alpha(secondary(), (19. * hover) as u8));
+                p.rect_filled(
+                    r.shrink(2.),
+                    23.,
+                    with_alpha(secondary(), (19. * hover) as u8),
+                );
             }
             let color = if active { tertiary() } else { muted() };
-            let center = if compact {
-                r.center()
-            } else {
-                r.left_center() + Vec2::new(21. + hover * 2., 0.)
-            };
+            let center = r.left_center() + Vec2::new(30. - 4. * open + hover * 2., 0.);
             paint_icon(
                 ui,
                 kind,
                 color,
-                Rect::from_center_size(center, Vec2::splat(18. + hover * 2.)),
+                Rect::from_center_size(center, Vec2::splat(21. + hover * 2.)),
             );
             if !compact {
-                p.text(
-                    r.left_center() + Vec2::new(42. + hover * 2., 0.),
+                label_ink.text(
+                    r.left_center() + Vec2::new(49. + hover * 2., 0.),
                     egui::Align2::LEFT_CENTER,
                     label,
                     egui::FontId::proportional(15.),
@@ -200,11 +194,7 @@ impl App {
                 }
             }
             let t = ui.ctx().animate_bool_with_time(resp.id, self.sound, 0.16);
-            let c = if compact {
-                r.center()
-            } else {
-                r.right_center() - Vec2::new(24., 0.)
-            };
+            let c = r.right_center() - Vec2::new(30. - 6. * open, 0.);
             p.rect_filled(
                 Rect::from_center_size(c, Vec2::new(38., 22.)),
                 11.,
@@ -214,13 +204,16 @@ impl App {
                     with_alpha(secondary(), 55)
                 },
             );
-            p.circle_filled(
-                c + Vec2::new(16. * t - 8., 0.),
+            p.rect_filled(
+                Rect::from_center_size(
+                    c + Vec2::new(16. * t - 8., 0.),
+                    Vec2::new(16. + 24. * t * (1. - t), 16. - 10. * t * (1. - t)),
+                ),
                 8.,
                 if self.sound { primary() } else { secondary() },
             );
             if !compact {
-                p.text(
+                label_ink.text(
                     r.left_center() + Vec2::new(9., 0.),
                     egui::Align2::LEFT_CENTER,
                     "Sonidos",
@@ -237,6 +230,7 @@ impl App {
                 );
             }
         });
+        tab.expect("cada página tiene un destino de navegación")
     }
 }
 

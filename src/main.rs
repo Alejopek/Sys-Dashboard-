@@ -1,4 +1,5 @@
 mod feedback;
+mod liquid;
 mod views;
 use chrono::Datelike;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
@@ -242,7 +243,8 @@ struct App {
     memory_view: bool,
     error: Option<String>,
     page: Page,
-    sidebar_collapsed: bool,
+    sidebar_collapsed: Option<bool>,
+    logo: egui::TextureHandle,
     cpu_history_detail: VecDeque<f32>,
     gpu_history: VecDeque<f32>,
     gpu_frequency: VecDeque<f32>,
@@ -383,7 +385,8 @@ impl App {
             memory_view: false,
             error: None,
             page: Page::General,
-            sidebar_collapsed: false,
+            sidebar_collapsed: None,
+            logo: liquid::load_logo(ctx),
             cpu_history_detail: VecDeque::new(),
             gpu_history: VecDeque::new(),
             gpu_frequency: VecDeque::new(),
@@ -809,77 +812,41 @@ impl eframe::App for App {
         let viewport = ui.max_rect();
         ui.painter()
             .rect_filled(viewport, 0., with_alpha(primary(), 130));
-        let sidebar_width = ctx.animate_value_with_time(
-            egui::Id::NULL.with(egui::IdSalt::new("sidebar-width")),
-            if self.sidebar_collapsed || viewport.width() < 960. {
-                76.
-            } else {
-                210.
-            },
-            0.22,
+        let collapsed = self.sidebar_collapsed.unwrap_or(viewport.width() < 960.);
+        let openness = ctx.animate_bool_with_time_and_easing(
+            egui::Id::unique("sidebar-open"),
+            !collapsed,
+            0.34,
+            egui::emath::easing::cubic_in_out,
         );
-        let sidebar_compact = sidebar_width < 150.;
+        let sidebar_width = 80. + (viewport.width() - 680.).clamp(100., 140.) * openness;
+        let background = ui.painter().clone();
+        let frame = background.add(egui::Shape::Noop);
         egui::Panel::left("sidebar")
             .size_range(sidebar_width..=sidebar_width)
             .resizable(false)
             .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .inner_margin(if sidebar_compact { 8. } else { 16. }),
-            )
+            .frame(egui::Frame::NONE.inner_margin(10.))
             .show(ui, |ui| {
-                paint_glass_surface(
-                    ui,
-                    Rect::from_min_size(viewport.min, Vec2::new(sidebar_width, viewport.height())),
-                    22.,
-                );
-                ui.add_space(12.);
-                if sidebar_compact {
-                    ui.vertical_centered(|ui| {
-                        icon(ui, Icon::Dashboard, tertiary(), 24.);
-                        ui.add_space(10.);
-                        if viewport.width() >= 960. {
-                            sidebar_toggle(ui, &mut self.sidebar_collapsed);
-                        }
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        icon(ui, Icon::Dashboard, tertiary(), 26.);
-                        ui.label(
-                            egui::RichText::new("SysDash")
-                                .color(secondary())
-                                .size(21.)
-                                .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if viewport.width() >= 960. {
-                                sidebar_toggle(ui, &mut self.sidebar_collapsed);
-                            }
-                        });
-                    });
+                if let Some(next) = liquid::sidebar_header(ui, self.logo.id(), openness, collapsed)
+                {
+                    self.sidebar_collapsed = Some(next);
+                    ui.ctx().request_repaint();
                 }
-                ui.add_space(if sidebar_compact { 14. } else { 26. });
-                ui.separator();
-                ui.add_space(14.);
-                if !sidebar_compact {
-                    ui.label(
-                        egui::RichText::new("MONITOR")
-                            .color(muted())
-                            .size(12.)
-                            .strong(),
-                    );
-                    ui.add_space(6.);
-                }
-                self.navigation(ui, sidebar_compact);
+                let tab = self.navigation(ui, openness);
+                background.set(frame, liquid::frame(viewport, sidebar_width, tab));
             });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::NONE)
-                    .inner_margin(0.),
+                    .inner_margin(egui::Margin {
+                        left: 0,
+                        top: 10,
+                        bottom: 10,
+                        right: 10,
+                    }),
             )
             .show(ui, |ui| {
                 if self.entered.is_none_or(|(p, _)| p != self.page) {
@@ -1019,39 +986,10 @@ impl eframe::App for App {
                                                 {
                                                     self.page = Page::Processes;
                                                 }
-                                                for (memory, label) in
-                                                    [(true, "RAM"), (false, "CPU")]
-                                                {
-                                                    let active = self.memory_view == memory;
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new(label)
-                                                                    .size(12.),
-                                                            )
-                                                            .selected(active)
-                                                            .fill(if active {
-                                                                Color32::from_rgba_unmultiplied(
-                                                                    tertiary().r(),
-                                                                    tertiary().g(),
-                                                                    tertiary().b(),
-                                                                    118,
-                                                                )
-                                                            } else {
-                                                                Color32::from_rgba_unmultiplied(
-                                                                    secondary().r(),
-                                                                    secondary().g(),
-                                                                    secondary().b(),
-                                                                    20,
-                                                                )
-                                                            })
-                                                            .corner_radius(12.),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.memory_view = memory;
-                                                    }
-                                                }
+                                                liquid::resource_selector(
+                                                    ui,
+                                                    &mut self.memory_view,
+                                                );
                                             },
                                         );
                                     });
@@ -1397,7 +1335,6 @@ impl App {
 enum Icon {
     Dashboard,
     SidebarCollapse,
-    SidebarExpand,
     Cpu,
     Memory,
     Network,
@@ -1409,34 +1346,6 @@ enum Icon {
     Gpu,
     Temperature,
     Disk,
-}
-
-fn sidebar_toggle(ui: &mut egui::Ui, collapsed: &mut bool) {
-    let icon = if *collapsed {
-        Icon::SidebarExpand
-    } else {
-        Icon::SidebarCollapse
-    };
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::click());
-    ui.painter()
-        .rect_filled(rect, 9., with_alpha(secondary(), 14));
-    ui.painter().rect_stroke(
-        rect,
-        9.,
-        Stroke::new(1., glass_border()),
-        egui::StrokeKind::Inside,
-    );
-    paint_icon(ui, icon, tertiary(), rect.shrink(7.));
-    let response = response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if *collapsed {
-            "Expandir barra lateral"
-        } else {
-            "Contraer barra lateral"
-        });
-    if response.clicked() {
-        *collapsed = !*collapsed;
-    }
 }
 
 fn panel_icon(
@@ -2036,7 +1945,7 @@ fn paint_icon(ui: &egui::Ui, kind: Icon, color: Color32, rect: Rect) {
                 );
             }
         }
-        Icon::SidebarCollapse | Icon::SidebarExpand => {
+        Icon::SidebarCollapse => {
             let left = l + size * 0.08;
             let right = r - size * 0.08;
             p.rect_stroke(
@@ -2045,17 +1954,9 @@ fn paint_icon(ui: &egui::Ui, kind: Icon, color: Color32, rect: Rect) {
                 stroke,
                 egui::StrokeKind::Inside,
             );
-            let divider = if matches!(kind, Icon::SidebarCollapse) {
-                left + size * 0.32
-            } else {
-                right - size * 0.32
-            };
+            let divider = left + size * 0.32;
             p.line_segment([Pos2::new(divider, t), Pos2::new(divider, b)], stroke);
-            let (tip, direction) = if matches!(kind, Icon::SidebarCollapse) {
-                (left + size * 0.19, 1.)
-            } else {
-                (right - size * 0.19, -1.)
-            };
+            let (tip, direction) = (left + size * 0.19, 1.);
             p.line_segment(
                 [
                     Pos2::new(tip - direction * size * 0.06, c.y - size * 0.12),
@@ -2651,6 +2552,12 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("sys-dashboard")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../assets/hicolor/256x256/apps/sys-dashboard.png"
+                ))
+                .expect("icono PNG"),
+            )
             .with_transparent(true)
             .with_inner_size([1100., 820.])
             .with_min_inner_size([760., 600.]),
