@@ -929,7 +929,8 @@ impl eframe::App for App {
                 },
             ),
         );
-        let collapsed = self.sidebar_collapsed.unwrap_or(viewport.width() < 960.);
+        let collapsed =
+            liquid::compact_window(viewport.size()) || self.sidebar_collapsed.unwrap_or(false);
         let (position, velocity) = self
             .sidebar_motion
             .advance(ctx.input(|i| i.time), collapsed);
@@ -1031,9 +1032,18 @@ impl eframe::App for App {
                                 ui.add_space(16.);
                                 let width = ui.available_width();
                                 let chart_row_height = 250.;
-                                ui.horizontal_top(|ui| {
+                                let stacked = width < 690.;
+                                let layout = if stacked {
+                                    egui::Layout::top_down(egui::Align::Min)
+                                } else {
+                                    egui::Layout::left_to_right(egui::Align::Min)
+                                };
+                                ui.with_layout(layout, |ui| {
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(width * 0.62, chart_row_height),
+                                        Vec2::new(
+                                            if stacked { width } else { width * 0.62 },
+                                            chart_row_height,
+                                        ),
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
                                             panel_icon(ui, "Uso de CPU", Icon::Cpu, teal(), |ui| {
@@ -1071,7 +1081,10 @@ impl eframe::App for App {
                                         },
                                     );
                                     ui.allocate_ui_with_layout(
-                                        Vec2::new(width * 0.38 - 8., chart_row_height),
+                                        Vec2::new(
+                                            if stacked { width } else { width * 0.38 - 8. },
+                                            chart_row_height,
+                                        ),
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
                                             panel_icon(
@@ -1260,6 +1273,18 @@ impl App {
                     0.,
                     with_alpha(primary(), (progress.clamp(0., 1.) * 134.) as u8),
                 );
+                // Continue the drawer caps across the entire frame, including its margins.
+                let cap = primary().lerp_to_gamma(tertiary(), 0.105);
+                for y in [viewport.top(), viewport.bottom() - 10.] {
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(viewport.left(), y),
+                            Vec2::new(viewport.width(), 10.),
+                        ),
+                        0.,
+                        with_alpha(cap, (255. * progress.clamp(0., 1.)) as u8),
+                    );
+                }
                 if response.clicked() {
                     self.process_drawer_open = false;
                 }
@@ -2036,110 +2061,117 @@ impl App {
         self.summary_cards(ui, cards);
     }
     fn summary_cards(&mut self, ui: &mut egui::Ui, cards: [Summary; 4]) {
-        ui.columns(4, |cols| {
-            for (i, (ui, c)) in cols.iter_mut().zip(cards).enumerate() {
-                let t = reveal(ui, i as f32 * 0.055, 0.36);
-                let (r, resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 120.),
-                    if c.page.is_some() {
-                        egui::Sense::click()
-                    } else {
-                        egui::Sense::hover()
-                    },
-                );
-                let hover = ui.ctx().animate_bool_with_time(
-                    resp.id,
-                    c.page.is_some() && resp.hovered(),
-                    0.16,
-                );
-                let r = r.translate(Vec2::new(
-                    0.,
-                    (1. - spring((age(ui) - i as f32 * 0.055) / 0.5)) * 32. - hover * 4.,
-                ));
-                ui.multiply_opacity(t);
-                paint_glass_surface(ui, r, 20.);
-                let p = ui.painter_at(r);
-                p.rect_filled(r, 20., with_alpha(c.color, (10. + hover * 15.) as u8));
-                let pos = |x, y| r.min + Vec2::new(x, y);
-                let badge = Rect::from_min_size(pos(14., 12.), Vec2::splat(28.));
-                p.rect_filled(badge, 9., with_alpha(c.color, 35));
-                paint_icon(ui, c.icon, c.color, badge.shrink(6.));
-                let label = |x, y, text: &str, size, color| {
-                    p.text(
-                        pos(x, y),
-                        egui::Align2::LEFT_CENTER,
-                        text,
-                        egui::FontId::proportional(size),
-                        color,
-                    )
-                };
-                label(51., 26., c.title, 14., secondary());
-                label(
-                    15.,
-                    61.,
-                    &c.value,
-                    if r.width() < 175. {
-                        18.
-                    } else if r.width() < 270. {
-                        21.
-                    } else if r.width() > 335. {
-                        32.
-                    } else {
-                        26.
-                    },
-                    secondary(),
-                );
-                label(15., 89., &c.caption, 12., c.color);
-                let w = r.width() - 32.;
-                if c.samples.len() > 1 && r.width() > 270. {
-                    let max = c.samples.iter().copied().fold(0.01, f32::max);
-                    let points: Vec<_> = c
-                        .samples
-                        .iter()
-                        .enumerate()
-                        .map(|(j, v)| {
-                            pos(
-                                r.width()
-                                    - 19.
-                                    - (w * 0.36)
-                                        * (1. - j as f32 / (c.samples.len() - 1).max(1) as f32),
-                                88. - 44. * t * v / max,
-                            )
-                        })
-                        .collect();
-                    area(&p, &points, r.top() + 94., c.color);
-                }
-                if c.level >= 0. && !matches!(c.icon, Icon::Network | Icon::Processes) {
-                    let progress = if self.prefs.reduce {
-                        c.level
-                    } else {
-                        ui.ctx().animate_value_with_time(
-                            resp.id.with(egui::IdSalt::new("level")),
-                            c.level,
-                            0.32,
+        let count = if ui.available_width() < 740. { 2 } else { 4 };
+        for (row, chunk) in cards.chunks(count).enumerate() {
+            if row > 0 {
+                ui.add_space(8.);
+            }
+            ui.columns(count, |cols| {
+                for (col, (ui, c)) in cols.iter_mut().zip(chunk).enumerate() {
+                    let i = row * count + col;
+                    let t = reveal(ui, i as f32 * 0.055, 0.36);
+                    let (r, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 120.),
+                        if c.page.is_some() {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    let hover = ui.ctx().animate_bool_with_time(
+                        resp.id,
+                        c.page.is_some() && resp.hovered(),
+                        0.16,
+                    );
+                    let r = r.translate(Vec2::new(
+                        0.,
+                        (1. - spring((age(ui) - i as f32 * 0.055) / 0.5)) * 32. - hover * 4.,
+                    ));
+                    ui.multiply_opacity(t);
+                    paint_glass_surface(ui, r, 20.);
+                    let p = ui.painter_at(r);
+                    p.rect_filled(r, 20., with_alpha(c.color, (10. + hover * 15.) as u8));
+                    let pos = |x, y| r.min + Vec2::new(x, y);
+                    let badge = Rect::from_min_size(pos(14., 12.), Vec2::splat(28.));
+                    p.rect_filled(badge, 9., with_alpha(c.color, 35));
+                    paint_icon(ui, c.icon, c.color, badge.shrink(6.));
+                    let label = |x, y, text: &str, size, color| {
+                        p.text(
+                            pos(x, y),
+                            egui::Align2::LEFT_CENTER,
+                            text,
+                            egui::FontId::proportional(size),
+                            color,
                         )
                     };
-                    p.rect_filled(
-                        Rect::from_min_size(pos(16., 105.), Vec2::new(w, 4.)),
-                        2.,
-                        with_alpha(c.color, 32),
+                    label(51., 26., c.title, 14., secondary());
+                    label(
+                        15.,
+                        61.,
+                        &c.value,
+                        if r.width() < 175. {
+                            18.
+                        } else if r.width() < 270. {
+                            21.
+                        } else if r.width() > 335. {
+                            32.
+                        } else {
+                            26.
+                        },
+                        secondary(),
                     );
-                    p.rect_filled(
-                        Rect::from_min_size(pos(16., 105.), Vec2::new(w * progress * t, 4.)),
-                        2.,
-                        c.color,
-                    );
-                }
-                if let Some(page) = c.page {
-                    if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.page = page;
+                    label(15., 89., &c.caption, 12., c.color);
+                    let w = r.width() - 32.;
+                    if c.samples.len() > 1 && r.width() > 270. {
+                        let max = c.samples.iter().copied().fold(0.01, f32::max);
+                        let points: Vec<_> = c
+                            .samples
+                            .iter()
+                            .enumerate()
+                            .map(|(j, v)| {
+                                pos(
+                                    r.width()
+                                        - 19.
+                                        - (w * 0.36)
+                                            * (1. - j as f32 / (c.samples.len() - 1).max(1) as f32),
+                                    88. - 44. * t * v / max,
+                                )
+                            })
+                            .collect();
+                        area(&p, &points, r.top() + 94., c.color);
+                    }
+                    if c.level >= 0. && !matches!(c.icon, Icon::Network | Icon::Processes) {
+                        let progress = if self.prefs.reduce {
+                            c.level
+                        } else {
+                            ui.ctx().animate_value_with_time(
+                                resp.id.with(egui::IdSalt::new("level")),
+                                c.level,
+                                0.32,
+                            )
+                        };
+                        p.rect_filled(
+                            Rect::from_min_size(pos(16., 105.), Vec2::new(w, 4.)),
+                            2.,
+                            with_alpha(c.color, 32),
+                        );
+                        p.rect_filled(
+                            Rect::from_min_size(pos(16., 105.), Vec2::new(w * progress * t, 4.)),
+                            2.,
+                            c.color,
+                        );
+                    }
+                    if let Some(page) = c.page {
+                        if resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.page = page;
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
     }
 }
 
@@ -2882,6 +2914,19 @@ fn rolling_time(
 
 fn clock_widget(ui: &mut egui::Ui) {
     let now = chrono::Local::now();
+    if ui.available_width() < 320. {
+        if ui.available_width() >= 158. {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(156., 42.), egui::Sense::hover());
+            rolling_time(
+                ui,
+                rect,
+                (now - chrono::TimeDelta::seconds(1)).time(),
+                now.time(),
+                now.nanosecond() as f32 / 1e9,
+            );
+        }
+        return;
+    }
     let month = [
         "ENERO",
         "FEBRERO",

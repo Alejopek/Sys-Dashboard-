@@ -159,6 +159,7 @@ pub fn temperature(t: f32) -> String {
 #[derive(Default)]
 pub struct Panel {
     opened: Option<(Pos2, Instant)>,
+    closing: Option<Instant>,
     section: usize,
     reset: bool,
     anchor: Option<Pos2>,
@@ -328,7 +329,68 @@ fn ink(ui: &Ui, r: Rect, origin: Pos2, t: f32, c: Color32) {
     p.rect_filled(shape, 32. + arc * 34., c.lerp_to_gamma(surface, s.min(1.)));
     outline(&p, shape, 32. + arc * 34., with_alpha(c, 48));
 }
+// The shards start inside the panel and accelerate past its silhouette.
+fn burst(ui: &Ui, r: Rect, t: f32) {
+    let p = ui.painter().with_clip_rect(ui.ctx().content_rect());
+    let c = tertiary();
+    let surface = primary().lerp_to_gamma(secondary(), 0.038);
+    let collapse = (t / 0.51).min(1.);
+    let size =
+        r.size() * (1. - collapse.powi(2)) * (1. + 0.06 * (collapse * std::f32::consts::PI).sin());
+    let color = surface.lerp_to_gamma(c, collapse * 0.85);
+    if collapse < 1. {
+        p.rect_filled(
+            Rect::from_center_size(r.center(), size),
+            32. + collapse * 95.,
+            color,
+        );
+    }
+    for i in 0..74 {
+        let seed = i as f32 * 2.399963;
+        let dir = Vec2::angled(seed);
+        let jitter = (seed * 13.7).sin() * 0.5 + 0.5;
+        let u = ((t - jitter * 0.16) / 0.84).clamp(0., 1.);
+        let travel = 1. - (1. - u).powi(2);
+        let edge = (r.width() / dir.x.abs()).min(r.height() / dir.y.abs()) * 0.5;
+        let start = edge * (0.18 + 0.6 * (seed * 3.1).cos().abs());
+        let at = r.center() + dir * (start + travel * (edge * 0.6 + 130. + jitter * 180.));
+        let radius = (6. + jitter * 24.) * (1. - u).powi(2);
+        if radius < 0.4 {
+            continue;
+        }
+        let ink = with_alpha(color.lerp_to_gamma(c, travel), (255. * (1. - u)) as u8);
+        let tail = dir * radius * (u * std::f32::consts::PI).sin() * 2.3;
+        let points = (0..20)
+            .map(|j| {
+                let angle = j as f32 * std::f32::consts::TAU / 20.;
+                let (y, x) = angle.sin_cos();
+                at + dir * (radius * x) - tail * (0.5 - 0.5 * x)
+                    + dir.rot90() * (radius * y * (0.82 + 0.18 * x))
+            })
+            .collect();
+        p.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
+    }
+}
 impl App {
+    fn close_settings(&mut self, ctx: &egui::Context) {
+        if self.panel.closing.is_some() {
+            return;
+        }
+        if self.sound {
+            feedback::play(Cue::Close);
+        }
+        if self.prefs.reduce
+            || self
+                .panel
+                .opened
+                .is_some_and(|(_, s)| s.elapsed().as_secs_f32() < 0.43)
+        {
+            self.panel.opened = None;
+        } else {
+            self.panel.closing = Some(Instant::now());
+        }
+        ctx.request_repaint();
+    }
     fn open_settings(&mut self, at: Pos2) {
         self.panel.opened = Some((
             at,
@@ -373,7 +435,7 @@ impl App {
     pub fn settings_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
             if self.panel.visible() {
-                self.panel.opened = None;
+                self.close_settings(ctx);
             } else {
                 self.open_settings(self.panel.anchor.unwrap_or(ctx.content_rect().center()));
             }
@@ -394,16 +456,37 @@ impl App {
         if t < 1. {
             ctx.request_repaint();
         }
+        let exit = self.panel.closing.map(|s| s.elapsed().as_secs_f32() / 0.52);
+        if let Some(u) = exit {
+            ctx.request_repaint();
+            if u >= 1. {
+                self.panel.opened = None;
+                self.panel.closing = None;
+                return;
+            }
+        }
         let before = (self.prefs, self.sound);
         let id = egui::Id::unique("settings");
         let result = egui::Modal::new(id)
             .area(egui::Modal::default_area(id).fade_in(false))
             .frame(egui::Frame::NONE)
-            .backdrop_color(Color32::from_black_alpha((145. * (t * 1.8).min(1.)) as u8))
+            .backdrop_color(Color32::from_black_alpha(
+                (145. * (t * 1.8).min(1.) * (1. - exit.unwrap_or(0.))) as u8,
+            ))
             .show(ctx, |ui| {
                 let size = vec2((ctx.content_rect().width() - 32.).clamp(700., 824.), 550.);
-                let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let visible = size.min(ctx.content_rect().size() - Vec2::splat(16.));
+                let (r, _) = ui.allocate_exact_size(visible, egui::Sense::hover());
                 if ui.is_sizing_pass() {
+                    return;
+                }
+                if let Some(u) = exit {
+                    burst(ui, r, u);
+                    if u < 0.2 && visible == size {
+                        ui.disable();
+                        ui.set_opacity(1. - u * 5.);
+                        self.panel_contents(ui, r);
+                    }
                     return;
                 }
                 ink(ui, r, origin, t, tertiary());
@@ -411,13 +494,20 @@ impl App {
                     return;
                 }
                 ui.set_opacity(((t - 0.66) / 0.24).min(1.));
-                self.panel_contents(ui, r);
+                if visible == size {
+                    self.panel_contents(ui, r);
+                } else {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(&mut child, |ui| {
+                            let (full, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            self.panel_contents(ui, full);
+                        });
+                }
             });
         if result.should_close() {
-            self.panel.opened = None;
-            if self.sound {
-                feedback::play(Cue::Close);
-            }
+            self.close_settings(ctx);
         }
         if before != (self.prefs, self.sound) {
             if self.prefs.private && !before.0.private {

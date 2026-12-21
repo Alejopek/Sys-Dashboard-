@@ -130,8 +130,17 @@ fn links(
         if page == Page::Processes {
             ui.add_space(10.);
         }
-        let (r, resp) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), egui::Sense::click());
+        let (r, resp) = ui.allocate_exact_size(
+            Vec2::new(
+                ui.available_width(),
+                if ui.ctx().content_rect().height() < 555. {
+                    39.
+                } else {
+                    50.
+                },
+            ),
+            egui::Sense::click(),
+        );
         if resp.clicked() {
             *selected = page;
         }
@@ -197,6 +206,7 @@ impl App {
         let p = ui.painter().clone();
         let tab = links(ui, open, &mut self.page, &mut self.indicator, &label_ink);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            self.settings_button(ui, open);
             let (r, resp) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.), egui::Sense::click());
             let resp = resp
@@ -243,7 +253,7 @@ impl App {
                     egui::FontId::proportional(14.),
                     secondary(),
                 );
-            } else {
+            } else if ui.ctx().content_rect().height() >= 555. {
                 p.text(
                     c - Vec2::new(0., 25.),
                     egui::Align2::CENTER_CENTER,
@@ -252,9 +262,12 @@ impl App {
                     muted(),
                 );
             }
-            ui.add_space(if compact { 23. } else { 6. });
+            ui.add_space(if compact && ui.ctx().content_rect().height() >= 555. {
+                23.
+            } else {
+                6.
+            });
             self.theme_control(ui, open);
-            self.settings_button(ui, open);
         });
         tab
     }

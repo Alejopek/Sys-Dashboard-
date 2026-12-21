@@ -55,6 +55,9 @@ pub fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
     )
 }
 
+pub fn compact_window(size: Vec2) -> bool {
+    size.x < 960. || size.y < 570.
+}
 pub fn sidebar_header(
     ui: &mut egui::Ui,
     texture: egui::TextureId,
@@ -66,7 +69,7 @@ pub fn sidebar_header(
     let p = ui.painter();
     let center = r.left_center() + Vec2::new(30. - open * 2., 0.);
     let logo = Rect::from_center_size(center, Vec2::splat(46.));
-    let expandable = collapsed && open < 0.5;
+    let expandable = collapsed && open < 0.5 && !compact_window(ui.ctx().content_rect().size());
     let hover = if expandable {
         let resp = ui
             .interact(
@@ -125,7 +128,11 @@ pub fn sidebar_header(
             requested = Some(true);
         }
     }
-    ui.add_space(20.);
+    ui.add_space(if ui.ctx().content_rect().height() < 555. {
+        2.
+    } else {
+        20.
+    });
     requested
 }
 
@@ -291,6 +298,14 @@ pub fn resource_selector(ui: &mut egui::Ui, memory: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_layout_checks_both_axes() {
+        assert!(compact_window(Vec2::new(662., 496.)));
+        assert!(compact_window(Vec2::new(900., 800.)));
+        assert!(compact_window(Vec2::new(1300., 520.)));
+        assert!(!compact_window(Vec2::new(960., 570.)));
+    }
 
     #[test]
     fn frame_preserves_inverted_corners() {
