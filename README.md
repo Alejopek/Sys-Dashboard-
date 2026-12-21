@@ -8,13 +8,17 @@ Panel de monitoreo del sistema de escritorio, implementado en Rust. La aplicaci�
 
 - Tarjetas de CPU, memoria y red con acceso directo a sus gráficos.
 - Colores de Caelestia y acentos diferenciados para cada recurso.
-- Tráfico de red por segundo.
+- Historial por núcleo lógico con carga y frecuencia. Si el controlador no informa el uso de GPU, se muestra su frecuencia cuando está disponible.
+- Gráficos de RAM y swap con escala ajustada al intervalo visible. Los discos muestran su ocupación y espacio libre. Los montajes de solo lectura se listan por separado.
+- Tráfico de red, ping, jitter y totales por interfaz. Hacé clic en una interfaz para copiar la IP.
 - Cinco procesos principales por CPU o memoria, con un historial de actividad por proceso.
 - Búsqueda por programa, PID, comando o usuario. Seleccioná una fila para abrir los detalles y presioná Esc para volver.
 - Gráficas de uso e historial local.
 - Historial persistido en SQLite.
 
-Las barras de la lista comparan cada proceso con el mayor consumo de su columna entre los resultados. Los porcentajes indican la proporción de la capacidad total del equipo.
+En la lista de procesos, el color y la longitud de cada barra indican el consumo relativo al máximo de su columna. El verde indica un consumo bajo y el rojo identifica los consumos más altos de la lista. Los porcentajes indican la proporción de la capacidad total del equipo.
+
+Los sonidos de navegación y de apertura y cierre de detalles se pueden silenciar con el interruptor al pie de la barra lateral. La preferencia se guarda localmente. La reproducción usa `pw-play` o `paplay` si están disponibles.
 
 ## Requisitos para compilar
 
