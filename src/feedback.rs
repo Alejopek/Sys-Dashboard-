@@ -126,7 +126,7 @@ fn links(
 ) -> liquid::Tab {
     let compact = open < 0.48;
     let p = ui.painter().clone();
-    let rows = settings::PAGES.map(|(page, kind, label)| {
+    let rows = settings::pages().map(|(page, kind, label)| {
         if page == Page::Processes {
             ui.add_space(10.);
         }
@@ -212,9 +212,9 @@ impl App {
             let resp = resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if self.sound {
-                    "Silenciar sonidos"
+                    tr("Silenciar sonidos", "Mute sounds")
                 } else {
-                    "Activar sonidos"
+                    tr("Activar sonidos", "Enable sounds")
                 });
             if resp.clicked() {
                 self.sound = !self.sound;
@@ -249,7 +249,7 @@ impl App {
                 label_ink.text(
                     r.left_center() + Vec2::new(9., 0.),
                     egui::Align2::LEFT_CENTER,
-                    "Sonidos",
+                    tr("Sonidos", "Sounds"),
                     egui::FontId::proportional(14.),
                     secondary(),
                 );

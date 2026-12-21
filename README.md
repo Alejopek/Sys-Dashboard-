@@ -19,7 +19,7 @@ Panel de monitoreo del sistema de escritorio, implementado en Rust. La aplicaci�
 - Gráficas de uso e historial local.
 - Historial persistido en SQLite.
 
-En la lista de procesos, el color y la longitud de cada barra indican el consumo relativo al máximo de su columna. El verde indica un consumo bajo y el rojo identifica los consumos más altos de la lista. Los porcentajes indican la proporción de la capacidad total del equipo.
+En la lista de procesos, la escala de CPU llega al rojo con el 3 % de la capacidad del equipo. En **Configuración → Procesos**, el deslizador de RAM permite elegir un umbral del 1 % al 50 % de la memoria total. La posición **Auto** conserva la escala relativa al proceso que más memoria consume en la lista visible.
 
 Los sonidos de navegación y de apertura y cierre de detalles se pueden silenciar con el interruptor al pie de la barra lateral. La preferencia se guarda localmente. La reproducción usa `pw-play` o `paplay` si están disponibles.
 
@@ -28,9 +28,9 @@ Los sonidos de navegación y de apertura y cierre de detalles se pueden silencia
 Abrí el engranaje de la barra lateral o usá `Ctrl + ,`. Cerrá con `Esc`, con **Listo** o haciendo clic fuera del panel.
 
 - **Monitor** permite elegir entre 3 s, 1 s y 0,5 s por muestra. Podés pausar al perder el foco, reducir el movimiento y consultar cuánta CPU y memoria usa SysDash. Con `Ctrl + P` pausás o reanudás el muestreo durante la sesión. El reloj sigue funcionando.
-- **Apariencia** ofrece vistas previas de los temas de Caelestia, un fondo sólido y controles de sonido y movimiento.
+- **Apariencia** permite alternar entre Caelestia y la paleta predeterminada de SysDash desde **Paleta activa**. Ofrece vistas previas de los temas, un fondo sólido y controles de sonido y movimiento.
 - **Procesos** permite elegir la densidad de las filas, ocultar argumentos y bloquear la finalización de procesos. Por defecto, para terminar un proceso tenés que confirmar con un segundo clic dentro de cuatro segundos.
-- **General** permite elegir la vista inicial, el reloj de 12 o 24 horas, la temperatura en °C o °F y la velocidad de red en bytes o bits por segundo.
+- **General** permite elegir el idioma (español o inglés), la vista inicial, el reloj de 12 o 24 horas, la temperatura en °C o °F y la velocidad de red en bytes o bits por segundo.
 
 Las preferencias se guardan automáticamente en SQLite. **Restablecer** pide confirmación y conserva el historial de mediciones.
 

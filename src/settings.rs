@@ -2,17 +2,26 @@ use super::*;
 use egui::{Align2, FontId, Painter, Response, Ui, pos2, vec2};
 use std::cell::{Cell, RefCell};
 
-pub const PAGES: [(Page, Icon, &str); 5] = [
-    (Page::General, Icon::Dashboard, "General"),
-    (Page::Cpu, Icon::Cpu, "CPU"),
-    (Page::Memory, Icon::Memory, "Memoria"),
-    (Page::Network, Icon::Network, "Red"),
-    (Page::Processes, Icon::Processes, "Procesos"),
-];
+pub fn pages() -> [(Page, Icon, &'static str); 5] {
+    [
+        (Page::General, Icon::Dashboard, tr("General", "Overview")),
+        (Page::Cpu, Icon::Cpu, "CPU"),
+        (Page::Memory, Icon::Memory, tr("Memoria", "Memory")),
+        (Page::Network, Icon::Network, tr("Red", "Network")),
+        (
+            Page::Processes,
+            Icon::Processes,
+            tr("Procesos", "Processes"),
+        ),
+    ]
+}
 const RATES: [u64; 3] = [3000, 1000, 500];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Preferences {
+    pub english: bool,
+    pub builtin: bool,
+    pub ram_limit: usize,
     pub start: usize,
     rate: usize,
     pub auto_pause: bool,
@@ -29,6 +38,9 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            english: false,
+            builtin: false,
+            ram_limit: 0,
             start: 0,
             rate: 1,
             auto_pause: false,
@@ -48,8 +60,10 @@ impl Preferences {
     pub fn interval(self) -> u64 {
         RATES[self.rate]
     }
-    fn flags(&mut self) -> [(&'static str, &mut bool); 10] {
+    fn flags(&mut self) -> [(&'static str, &mut bool); 12] {
         [
+            ("english", &mut self.english),
+            ("builtin", &mut self.builtin),
             ("opaque", &mut self.opaque),
             ("auto_pause", &mut self.auto_pause),
             ("reduce_motion", &mut self.reduce),
@@ -70,12 +84,13 @@ impl Preferences {
             .ok()
         };
         let mut p = Self::default();
-        if let Some(v) = read("start").filter(|&v| v < PAGES.len()) {
+        if let Some(v) = read("start").filter(|&v| v < pages().len()) {
             p.start = v;
         }
         if let Some(v) = read("rate").filter(|&v| v < RATES.len()) {
             p.rate = v;
         }
+        p.ram_limit = read("ram_limit").filter(|&v| v <= 50).unwrap_or(0);
         for (k, v) in p.flags() {
             if let Some(n @ 0..=1) = read(k) {
                 *v = n == 1;
@@ -91,6 +106,7 @@ impl Preferences {
                 params![k, n as i64],
             )
         };
+        write("ram_limit", self.ram_limit)?;
         write("start", self.start)?;
         write("rate", self.rate)?;
         write("sound", sound as usize)?;
@@ -300,6 +316,65 @@ fn switch(ui: &Ui, r: Rect, icon: Icon, title: &str, desc: &str, value: &mut boo
         secondary().lerp_to_gamma(primary(), t),
     );
 }
+fn ram_slider(ui: &Ui, r: Rect, value: &mut usize) {
+    let p = ui.painter();
+    p.rect_filled(r, 18., with_alpha(purple(), 16));
+    let title = tr("RAM en rojo", "Red RAM threshold");
+    label(p, r.min + vec2(18., 21.), title, 15., secondary());
+    let track = r
+        .shrink2(vec2(23., 0.))
+        .with_min_y(r.top() + 34.)
+        .with_max_y(r.bottom() - 6.);
+    let resp = ui
+        .interact(
+            track.expand2(vec2(12., 0.)),
+            ui.scope_id().with(egui::IdSalt::new("ram_limit")),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(pos) = resp.interact_pointer_pos() {
+        *value = (((pos.x - track.left()) / track.width()).clamp(0., 1.) * 50.).round() as usize;
+        resp.request_focus();
+    }
+    if resp.has_focus() {
+        outline(p, r, 18., purple());
+        ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                *value = value.saturating_sub(1);
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                *value = (*value + 1).min(50);
+            }
+        });
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, title));
+    let text = if *value == 0 {
+        "Auto".to_owned()
+    } else {
+        format!("{} %", value)
+    };
+    p.text(
+        r.right_top() + vec2(-18., 21.),
+        Align2::RIGHT_CENTER,
+        text,
+        FontId::proportional(15.),
+        purple(),
+    );
+    for i in 0..100 {
+        let pos = |i: usize| track.left_center() + vec2(track.width() * i as f32 / 100., 0.);
+        p.line_segment(
+            [pos(i), pos(i + 1) + vec2(0.6, 0.)],
+            Stroke::new(6., heat(i as f32 / 99.)),
+        );
+    }
+    let knob = track.left_center() + vec2(track.width() * *value as f32 / 50., 0.);
+    p.circle_filled(knob, if resp.hovered() { 11. } else { 9. }, secondary());
+    p.circle_filled(knob, 5., primary());
+    resp.on_hover_text(tr(
+        "Porcentaje de RAM total para llegar al rojo. Auto usa el máximo visible.",
+        "Share of total RAM that turns red. Auto uses the highest visible usage.",
+    ));
+}
 fn ink(ui: &Ui, r: Rect, origin: Pos2, t: f32, c: Color32) {
     let p = ui.painter().with_clip_rect(ui.ctx().content_rect());
     let travel = (t / 0.58).min(1.);
@@ -406,7 +481,7 @@ impl App {
         ui.add_space(4.);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), egui::Sense::hover());
         let c = if self.suspended { amber() } else { tertiary() };
-        let (resp, h) = control(ui, r, "Configuración", None, c);
+        let (resp, h) = control(ui, r, tr("Configuración", "Settings"), None, c);
         let p = ui.painter();
         p.rect_filled(r, 18., with_alpha(c, (15. + h * 26.) as u8));
         let at = r.right_center() - vec2(30. - 6. * open, 0.);
@@ -420,15 +495,18 @@ impl App {
                 p,
                 r.left_center() + vec2(9., 0.),
                 if self.suspended {
-                    "En pausa"
+                    tr("En pausa", "Paused")
                 } else {
-                    "Configuración"
+                    tr("Configuración", "Settings")
                 },
                 14.,
                 secondary(),
             );
         }
-        if resp.on_hover_text("Configuración  ·  Ctrl + ,").clicked() {
+        if resp
+            .on_hover_text(tr("Configuración  ·  Ctrl + ,", "Settings  ·  Ctrl + ,"))
+            .clicked()
+        {
             self.open_settings(at);
         }
     }
@@ -510,6 +588,9 @@ impl App {
             self.close_settings(ctx);
         }
         if before != (self.prefs, self.sound) {
+            if before.0.builtin != self.prefs.builtin {
+                self.theme_pending = true;
+            }
             if self.prefs.private && !before.0.private {
                 self.process_filter.clear();
                 if self.process_sort == ProcessSort::Arguments {
@@ -546,20 +627,29 @@ impl App {
         label(
             &p,
             body.min + vec2(60., 32.),
-            "Configuración",
+            tr("Configuración", "Settings"),
             24.,
             secondary(),
         );
         label(
             &p,
             body.min + vec2(60., 56.),
-            "Los cambios se guardan en este equipo",
+            tr(
+                "Los cambios se guardan en este equipo",
+                "Changes are saved on this device",
+            ),
             13.,
             muted(),
         );
         let x = body.right_top() + vec2(-20., 42.);
         let close = Rect::from_center_size(x, Vec2::splat(38.));
-        let (resp, h) = control(ui, close, "Cerrar configuración", None, c);
+        let (resp, h) = control(
+            ui,
+            close,
+            tr("Cerrar configuración", "Close settings"),
+            None,
+            c,
+        );
         p.circle_filled(x, 19., with_alpha(secondary(), (16. + h * 24.) as u8));
         for a in [-1., 1.] {
             let v = vec2(5., 5. * a);
@@ -587,8 +677,8 @@ impl App {
         );
         for (i, (name, icon)) in [
             ("Monitor", Icon::Chart),
-            ("Apariencia", Icon::Dashboard),
-            ("Procesos", Icon::Processes),
+            (tr("Apariencia", "Appearance"), Icon::Dashboard),
+            (tr("Procesos", "Processes"), Icon::Processes),
             ("General", Icon::SidebarCollapse),
         ]
         .into_iter()
@@ -598,7 +688,7 @@ impl App {
             let (resp, h) = control(
                 ui,
                 a,
-                &format!("Sección {name}"),
+                &trf!("Sección {name}", "{name} section"),
                 Some(i == active),
                 colors[i],
             );
@@ -644,14 +734,17 @@ impl App {
             label(
                 &p,
                 footer.left_center(),
-                "¿Volver a los ajustes iniciales?",
+                tr(
+                    "¿Volver a los ajustes iniciales?",
+                    "Restore default settings?",
+                ),
                 14.,
                 secondary(),
             );
             if button(
                 ui,
                 action(body.width() - 252., 110.),
-                "Cancelar",
+                tr("Cancelar", "Cancel"),
                 secondary(),
                 false,
             ) {
@@ -660,7 +753,7 @@ impl App {
             if button(
                 ui,
                 action(body.width() - 132., 132.),
-                "Restablecer",
+                tr("Restablecer", "Reset"),
                 amber(),
                 true,
             ) {
@@ -671,10 +764,22 @@ impl App {
                 self.panel.reset = false;
             }
         } else {
-            if button(ui, action(0., 146.), "Restablecer", secondary(), false) {
+            if button(
+                ui,
+                action(0., 146.),
+                tr("Restablecer", "Reset"),
+                secondary(),
+                false,
+            ) {
                 self.panel.reset = true;
             }
-            if button(ui, action(body.width() - 102., 102.), "Listo", c, true) {
+            if button(
+                ui,
+                action(body.width() - 102., 102.),
+                tr("Listo", "Done"),
+                c,
+                true,
+            ) {
                 ui.close();
             }
         }
@@ -684,7 +789,7 @@ impl App {
         label(
             p,
             top.min + vec2(0., 16.),
-            "Frecuencia de actualización",
+            tr("Frecuencia de actualización", "Refresh rate"),
             17.,
             secondary(),
         );
@@ -693,18 +798,22 @@ impl App {
             ui,
             pause,
             if self.paused {
-                "Reanudar"
+                tr("Reanudar", "Resume")
             } else {
-                "Pausar monitor"
+                tr("Pausar monitor", "Pause monitoring")
             },
             if self.paused { amber() } else { teal() },
             false,
         ) {
             self.paused = !self.paused;
         }
-        for (i, (name, time)) in [("Ahorro", "3 s"), ("Normal", "1 s"), ("Rápida", "0,5 s")]
-            .into_iter()
-            .enumerate()
+        for (i, (name, time)) in [
+            (tr("Ahorro", "Power saver"), "3 s"),
+            ("Normal", "1 s"),
+            (tr("Rápida", "Fast"), tr("0,5 s", "0.5 s")),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let a = slot(top.with_min_y(top.top() + 44.), i, 3);
             let c = [blue(), teal(), amber()][i];
@@ -735,8 +844,8 @@ impl App {
             ui,
             slot(mid, 0, 2),
             Icon::Pause,
-            "Pausar sin foco",
-            "Al cambiar de ventana",
+            tr("Pausar sin foco", "Pause in background"),
+            tr("Al cambiar de ventana", "When switching windows"),
             &mut self.prefs.auto_pause,
             teal(),
         );
@@ -744,8 +853,11 @@ impl App {
             ui,
             slot(mid, 1, 2),
             Icon::Motion,
-            "Reducir movimiento",
-            "Evita rebotes y transiciones",
+            tr("Reducir movimiento", "Reduce motion"),
+            tr(
+                "Evita rebotes y transiciones",
+                "Skip bounce and transitions",
+            ),
             &mut self.prefs.reduce,
             purple(),
         );
@@ -763,14 +875,17 @@ impl App {
         label(
             p,
             low.left_center() + vec2(68., -10.),
-            "Consumo de SysDash",
+            tr("Consumo de SysDash", "SysDash usage"),
             15.,
             secondary(),
         );
         label(
             p,
             low.left_center() + vec2(68., 11.),
-            "Ctrl + P   ·   Pausar o reanudar",
+            tr(
+                "Ctrl + P   ·   Pausar o reanudar",
+                "Ctrl + P   ·   Pause or resume",
+            ),
             12.,
             muted(),
         );
@@ -783,7 +898,7 @@ impl App {
                 (0.56, "CPU", format!("{:.1} %", proc.cpu)),
                 (
                     0.76,
-                    "Memoria",
+                    tr("Memoria", "Memory"),
                     format!("{:.1} MiB", proc.memory as f64 / 1048576.),
                 ),
             ] {
@@ -795,9 +910,12 @@ impl App {
     }
     fn appearance_options(&mut self, ui: &Ui, top: Rect, mid: Rect, low: Rect) {
         let p = ui.painter();
-        for (i, name) in ["Oscuro", "Claro"].into_iter().enumerate() {
+        for (i, name) in [tr("Oscuro", "Dark"), tr("Claro", "Light")]
+            .into_iter()
+            .enumerate()
+        {
             let a = slot(top, i, 2);
-            let pal = self.scheme.for_mode(i == 1);
+            let pal = self.active_scheme().for_mode(i == 1);
             let (click, h) = tile(ui, a, name, self.light == (i == 1), purple());
             if click {
                 self.set_light(ui.ctx(), i == 1, a.center());
@@ -842,8 +960,11 @@ impl App {
             ui,
             slot(mid, 0, 2),
             Icon::Motion,
-            "Reducir movimiento",
-            "Evita rebotes y transiciones",
+            tr("Reducir movimiento", "Reduce motion"),
+            tr(
+                "Evita rebotes y transiciones",
+                "Skip bounce and transitions",
+            ),
             &mut self.prefs.reduce,
             purple(),
         );
@@ -851,8 +972,11 @@ impl App {
             ui,
             slot(mid, 1, 2),
             Icon::Dashboard,
-            "Fondo sólido",
-            "Oculta el fondo del escritorio",
+            tr("Fondo sólido", "Solid background"),
+            tr(
+                "Oculta el fondo del escritorio",
+                "Hide the desktop wallpaper",
+            ),
             &mut self.prefs.opaque,
             blue(),
         );
@@ -860,37 +984,62 @@ impl App {
             ui,
             slot(low, 0, 2),
             Icon::Sound,
-            "Sonidos",
-            "Al navegar y abrir paneles",
+            tr("Sonidos", "Sounds"),
+            tr(
+                "Al navegar y abrir paneles",
+                "When navigating or opening panels",
+            ),
             &mut self.sound,
             teal(),
         );
-        p.rect_filled(slot(low, 1, 2), 18., with_alpha(secondary(), 12));
-        let a = slot(low, 1, 2).left_center();
-        label(p, a + vec2(18., -10.), "Paleta activa", 15., secondary());
+        let r = slot(low, 1, 2);
+        let title = tr("Paleta activa", "Active palette");
+        let (resp, h) = control(ui, r, title, Some(self.prefs.builtin), tertiary());
+        if resp
+            .on_hover_text(if self.prefs.builtin {
+                tr("Seguir Caelestia", "Follow Caelestia")
+            } else {
+                tr("Usar paleta predeterminada", "Use default palette")
+            })
+            .clicked()
+        {
+            self.prefs.builtin = !self.prefs.builtin;
+        }
+        p.rect_filled(r, 18., with_alpha(tertiary(), (16. + h * 22.) as u8));
+        let a = r.left_center();
+        label(p, a + vec2(18., -10.), title, 15., secondary());
         label(
             p,
             a + vec2(18., 11.),
-            if self.palette_modified.is_some() {
+            if self.prefs.builtin {
+                tr("SysDash · Predeterminada", "SysDash · Default")
+            } else if self.scheme.is_some() {
                 "Caelestia"
             } else {
-                "SysDash"
+                tr("Auto · SysDash", "Auto · SysDash")
             },
             12.,
             muted(),
         );
+        center(p, r.right_center() - vec2(18., 0.), "›", 23., tertiary());
         for (i, c) in [tertiary(), teal(), blue(), purple(), amber()]
             .into_iter()
             .enumerate()
         {
-            let at = low.right_center() - vec2(28. + i as f32 * 21., 0.);
+            let at = low.right_center() - vec2(48. + i as f32 * 20., 0.);
             p.circle_filled(at, 14., primary());
             p.circle_filled(at, 12., c);
         }
     }
     fn process_options(&mut self, ui: &Ui, top: Rect, mid: Rect, low: Rect) {
         let p = ui.painter();
-        for (i, name) in ["Filas cómodas", "Filas compactas"].into_iter().enumerate() {
+        for (i, name) in [
+            tr("Filas cómodas", "Comfortable rows"),
+            tr("Filas compactas", "Compact rows"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let a = slot(top, i, 2);
             let (click, h) = tile(ui, a, name, self.prefs.compact == (i == 1), amber());
             if click {
@@ -927,8 +1076,11 @@ impl App {
             ui,
             slot(mid, 0, 2),
             Icon::Lock,
-            "Ocultar argumentos",
-            "En búsquedas, filas y detalles",
+            tr("Ocultar argumentos", "Hide arguments"),
+            tr(
+                "En búsquedas, filas y detalles",
+                "In search, rows and details",
+            ),
             &mut self.prefs.private,
             blue(),
         );
@@ -936,41 +1088,43 @@ impl App {
             ui,
             slot(mid, 1, 2),
             Icon::Shield,
-            "Solo lectura",
-            "Impide terminar procesos",
+            tr("Solo lectura", "Read-only"),
+            tr("Impide terminar procesos", "Prevent ending processes"),
             &mut self.prefs.readonly,
             teal(),
         );
+        let left = slot(low, 0, 2);
         if self.prefs.readonly {
-            p.rect_filled(low, 18., with_alpha(teal(), 18));
+            p.rect_filled(left, 18., with_alpha(teal(), 18));
             label(
                 p,
-                low.left_center() + vec2(20., 0.),
-                "Solo lectura activo. Las acciones sobre procesos están bloqueadas.",
+                left.left_center() + vec2(18., 0.),
+                tr("Acciones bloqueadas", "Actions disabled"),
                 15.,
                 teal(),
             );
         } else {
             switch(
                 ui,
-                low,
+                left,
                 Icon::Shield,
-                "Confirmar al terminar",
-                "Requiere un segundo clic en los próximos cuatro segundos",
+                tr("Confirmar al terminar", "Confirm before ending"),
+                tr("Segundo clic en 4 segundos", "Click again within 4 seconds"),
                 &mut self.prefs.confirm,
                 amber(),
             );
         }
+        ram_slider(ui, slot(low, 1, 2), &mut self.prefs.ram_limit);
     }
     fn general_options(&mut self, ui: &Ui, top: Rect, mid: Rect, low: Rect) {
         label(
             ui.painter(),
             top.min + vec2(0., 15.),
-            "Al abrir SysDash",
+            tr("Al abrir SysDash", "Startup view"),
             17.,
             secondary(),
         );
-        for (i, (_, icon, name)) in PAGES.into_iter().enumerate() {
+        for (i, (_, icon, name)) in pages().into_iter().enumerate() {
             let a = slot(top.with_min_y(top.top() + 40.), i, 5);
             let c = [tertiary(), teal(), purple(), blue(), amber()][i];
             let (click, h) = tile(ui, a, name, self.prefs.start == i, c);
@@ -998,8 +1152,11 @@ impl App {
             ui,
             slot(mid, 0, 2),
             Icon::Temperature,
-            "Temperatura en °F",
-            "Usar Fahrenheit en vez de Celsius",
+            tr("Temperatura en °F", "Temperature in °F"),
+            tr(
+                "Usar Fahrenheit en vez de Celsius",
+                "Use Fahrenheit instead of Celsius",
+            ),
             &mut self.prefs.fahrenheit,
             amber(),
         );
@@ -1007,8 +1164,8 @@ impl App {
             ui,
             slot(mid, 1, 2),
             Icon::Network,
-            "Red en bits",
-            "Usar Mb/s en vez de MB/s",
+            tr("Red en bits", "Network in bits"),
+            tr("Usar Mb/s en vez de MB/s", "Use Mb/s instead of MB/s"),
             &mut self.prefs.bits,
             blue(),
         );
@@ -1016,42 +1173,45 @@ impl App {
             ui,
             slot(low, 0, 2),
             Icon::Clock,
-            "Reloj de 12 horas",
-            "Mostrar AM y PM",
+            tr("Reloj de 12 horas", "12-hour clock"),
+            tr("Mostrar AM y PM", "Show AM and PM"),
             &mut self.prefs.twelve,
             purple(),
         );
         let a = slot(low, 1, 2);
-        ui.painter()
-            .rect_filled(a, 18., with_alpha(secondary(), 12));
+        ui.painter().rect_filled(a, 18., with_alpha(blue(), 14));
         label(
             ui.painter(),
-            a.left_center() + vec2(18., -11.),
-            "Abrir configuración",
-            14.,
+            a.left_center() + vec2(16., 0.),
+            tr("Idioma", "Language"),
+            15.,
             secondary(),
         );
-        label(
-            ui.painter(),
-            a.left_center() + vec2(18., 12.),
-            "Cerrar panel",
-            14.,
-            secondary(),
-        );
-        center(
-            ui.painter(),
-            a.right_center() - vec2(56., 11.),
-            "Ctrl + ,",
-            14.,
-            blue(),
-        );
-        center(
-            ui.painter(),
-            a.right_center() - vec2(56., -12.),
-            "Esc",
-            14.,
-            blue(),
-        );
+        let choices = a.shrink2(vec2(10., 17.)).with_min_x(a.left() + 102.);
+        for (i, name) in ["Español", "English"].into_iter().enumerate() {
+            let r = slot(choices, i, 2);
+            let selected = self.prefs.english == (i == 1);
+            let (resp, h) = control(ui, r, name, Some(selected), blue());
+            if resp.clicked() {
+                self.prefs.english = i == 1;
+            }
+            ui.painter().rect_filled(
+                r,
+                22.,
+                if selected {
+                    blue()
+                } else {
+                    with_alpha(blue(), (16. + 24. * h) as u8)
+                },
+            );
+            center(
+                ui.painter(),
+                r.center(),
+                name,
+                14.,
+                if selected { primary() } else { secondary() },
+            );
+        }
     }
 }
 
@@ -1067,6 +1227,7 @@ mod tests {
         assert_eq!(Preferences::load(&db), Preferences::default());
         let mut p = Preferences {
             start: 4,
+            ram_limit: 12,
             rate: 2,
             ..Default::default()
         };
@@ -1123,6 +1284,7 @@ mod tests {
                         ..Default::default()
                     },
                     |ui| {
+                        activate(app.prefs, false);
                         ui.set_width(60.);
                         app.settings_button(ui, 0.);
                         app.show_settings(&ctx);
@@ -1140,13 +1302,24 @@ mod tests {
         assert_eq!(app.panel.section, 1);
         click(&mut app, 565., 360.);
         assert!(app.prefs.opaque);
+        click(&mut app, 520., 450.);
+        assert!(app.prefs.builtin);
+        assert_eq!(app.active_scheme().primary, Palette::FALLBACK.primary);
         click(&mut app, 460., 137.);
         click(&mut app, 150., 360.);
         assert!(app.prefs.private);
+        click(&mut app, 465., 472.);
+        assert_eq!(app.prefs.ram_limit, 10);
+        let scale = ProcessScale::new(&[], 10000);
+        assert_eq!(scale.memory, 1000);
+        assert_eq!(scale.cpu, 3.);
         click(&mut app, 630., 137.);
         click(&mut app, 655., 245.);
         assert_eq!(app.panel.section, 3);
         assert_eq!(app.prefs.start, 4);
+        click(&mut app, 660., 455.);
+        assert!(app.prefs.english);
+        assert_eq!(pages()[4].2, "Processes");
         assert_eq!(Preferences::load(&app.db), app.prefs);
         click(&mut app, 660., 545.);
         assert!(!app.panel.visible());

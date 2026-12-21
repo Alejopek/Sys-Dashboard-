@@ -36,14 +36,14 @@ impl App {
         let compact = open < 0.48;
         let center = r.right_center() - Vec2::new(30. - 6. * open, 0.);
         let label = if self.light {
-            "Modo claro"
+            tr("Modo claro", "Light mode")
         } else {
-            "Modo oscuro"
+            tr("Modo oscuro", "Dark mode")
         };
         let hint = if self.light {
-            "Cambiar a modo oscuro"
+            tr("Cambiar a modo oscuro", "Switch to dark mode")
         } else {
-            "Cambiar a modo claro"
+            tr("Cambiar a modo claro", "Switch to light mode")
         };
         if !compact {
             p.text(

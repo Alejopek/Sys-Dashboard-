@@ -1,3 +1,11 @@
+macro_rules! trf {
+    ($es:literal,$en:literal $(,$arg:expr)* $(,)?) => {
+        if settings::current().english {format!($en $(,$arg)*)} else {format!($es $(,$arg)*)}
+    };
+}
+fn tr(es: &'static str, en: &'static str) -> &'static str {
+    if settings::current().english { en } else { es }
+}
 mod feedback;
 mod liquid;
 mod settings;
@@ -237,7 +245,7 @@ struct App {
     sample_times: VecDeque<Instant>,
     light: bool,
     theme_pending: bool,
-    scheme: Palette,
+    scheme: Option<Palette>,
     drawer_motion: liquid::SidebarMotion,
     indicator: feedback::Indicator,
     sidebar_motion: liquid::SidebarMotion,
@@ -288,6 +296,13 @@ struct App {
 }
 
 impl App {
+    fn active_scheme(&self) -> Palette {
+        if self.prefs.builtin {
+            Palette::FALLBACK
+        } else {
+            self.scheme.unwrap_or(Palette::FALLBACK)
+        }
+    }
     #[cfg(test)]
     fn open_database() -> Connection {
         Connection::open_in_memory().unwrap()
@@ -343,10 +358,7 @@ impl App {
             .as_deref()
             .and_then(|path| std::fs::metadata(path).ok())
             .and_then(|metadata| metadata.modified().ok());
-        let scheme = palette_path
-            .as_deref()
-            .and_then(parse_system_palette)
-            .unwrap_or(Palette::FALLBACK);
+        let scheme = palette_path.as_deref().and_then(parse_system_palette);
         ctx.add_plugin(theme::Ink::default());
         let mut system = System::new_all().expect("No se pudo inicializar sysinfo");
         system.refresh_all();
@@ -369,7 +381,16 @@ impl App {
                 r.get(0)
             })
             .unwrap_or(false);
-        install_palette(scheme.for_mode(light));
+        let prefs = settings::Preferences::load(&db);
+        settings::activate(prefs, false);
+        install_palette(
+            if prefs.builtin {
+                Palette::FALLBACK
+            } else {
+                scheme.unwrap_or(Palette::FALLBACK)
+            }
+            .for_mode(light),
+        );
         apply_egui_palette(ctx);
         let sound = db
             .query_row("SELECT value FROM settings WHERE key='sound'", [], |r| {
@@ -385,7 +406,7 @@ impl App {
             .unwrap_or_default();
         let history = history.into_iter().rev().collect();
         let (ping_tx, ping_rx) = mpsc::channel();
-        let prefs = settings::Preferences::load(&db);
+
         let ping_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = std::sync::Arc::downgrade(&ping_enabled);
         std::thread::spawn(move || {
@@ -446,7 +467,7 @@ impl App {
             last_saved: Instant::now(),
             memory_view: false,
             error: None,
-            page: settings::PAGES[prefs.start].0,
+            page: settings::pages()[prefs.start].0,
             sidebar_collapsed: None,
             logo: liquid::load_logo(ctx),
             cpu_history_detail: VecDeque::new(),
@@ -530,7 +551,7 @@ impl App {
                     .user_id()
                     .and_then(|id| self.users.get_user_by_id(id))
                     .map(|u| u.name().to_owned())
-                    .unwrap_or_else(|| "desconocido".into());
+                    .unwrap_or_else(|| tr("desconocido", "unknown").into());
                 ProcessRow {
                     started: p.start_time(),
                     pid: pid.as_u32(),
@@ -582,7 +603,7 @@ impl App {
                 name: gpu
                     .model()
                     .or(gpu.vendor())
-                    .unwrap_or("GPU desconocida")
+                    .unwrap_or(tr("GPU desconocida", "Unknown GPU"))
                     .to_owned(),
                 usage: gpu.usage(),
                 used_memory: gpu.used_memory(),
@@ -680,7 +701,7 @@ impl App {
                         .strong(),
                 );
                 if settings::paused() {
-                    ui.colored_label(amber(), "En pausa  ·  Ctrl + P");
+                    ui.colored_label(amber(), tr("En pausa  ·  Ctrl + P", "Paused  ·  Ctrl + P"));
                 } else {
                     ui.label(egui::RichText::new(subtitle).color(muted()).size(12.));
                 }
@@ -695,79 +716,91 @@ impl App {
     fn processes_page(&mut self, ui: &mut egui::Ui) {
         Self::page_title(
             ui,
-            "Procesos",
-            "Filtrá, ordená y seleccioná un proceso para abrir sus detalles",
+            tr("Procesos", "Processes"),
+            tr(
+                "Filtrá, ordená y seleccioná un proceso para abrir sus detalles",
+                "Filter, sort or select a process to see details",
+            ),
         );
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 42.),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.add_sized(
-                    [(ui.available_width() - 440.).clamp(155., 300.), 40.],
-                    egui::TextEdit::singleline(&mut self.process_filter)
-                        .hint_text(if self.prefs.private {
-                            "Buscar PID, programa o usuario"
-                        } else {
-                            "Buscar PID, programa, comando o usuario"
-                        })
-                        .align(egui::Align2::LEFT_CENTER)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(glass_strong())
-                                .stroke(Stroke::new(1., glass_border()))
-                                .corner_radius(14.)
-                                .inner_margin(egui::Margin::symmetric(12, 7)),
-                        ),
-                );
-                ui.add_space(4.);
-                for (sort, label) in [
-                    (ProcessSort::Cpu, "CPU"),
-                    (ProcessSort::Memory, "RAM"),
-                    (ProcessSort::Pid, "PID"),
-                    (ProcessSort::Name, "Programa"),
-                    (ProcessSort::Arguments, "Comando"),
-                    (ProcessSort::Threads, "Hilos"),
-                    (ProcessSort::Owner, "Usuario"),
-                ] {
-                    if self.prefs.private && sort == ProcessSort::Arguments {
-                        continue;
-                    }
-                    let selected = self.process_sort == sort;
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new(label).size(13.))
-                                .selected(selected)
-                                .fill(if selected {
-                                    with_alpha(tertiary(), 78)
-                                } else {
-                                    with_alpha(secondary(), 20)
-                                })
-                                .stroke(Stroke::new(
-                                    1.,
-                                    if selected {
-                                        with_alpha(tertiary(), 110)
-                                    } else {
-                                        with_alpha(secondary(), 38)
-                                    },
-                                ))
-                                .corner_radius(14.)
-                                .min_size(Vec2::new(50., 38.)),
+        let narrow = ui.available_width() < 720.;
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized(
+                [
+                    if narrow {
+                        ui.available_width()
+                    } else {
+                        (ui.available_width() - 480.).clamp(180., 300.)
+                    },
+                    40.,
+                ],
+                egui::TextEdit::singleline(&mut self.process_filter)
+                    .hint_text(if !narrow && ui.available_width() < 790. {
+                        tr("Buscar procesos", "Search processes")
+                    } else if self.prefs.private {
+                        tr("Buscar PID, programa o usuario", "Search PID, app or user")
+                    } else {
+                        tr(
+                            "Buscar PID, programa, comando o usuario",
+                            "Search PID, app, command or user",
                         )
-                        .clicked()
-                    {
-                        if self.process_sort == sort {
-                            self.process_descending = !self.process_descending;
-                        } else {
-                            self.process_sort = sort;
-                            self.process_descending = matches!(
-                                sort,
-                                ProcessSort::Cpu | ProcessSort::Memory | ProcessSort::Threads
-                            );
-                        }
+                    })
+                    .align(egui::Align2::LEFT_CENTER)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(glass_strong())
+                            .stroke(Stroke::new(1., glass_border()))
+                            .corner_radius(14.)
+                            .inner_margin(egui::Margin::symmetric(12, 7)),
+                    ),
+            );
+            ui.add_space(4.);
+            for (sort, label) in [
+                (ProcessSort::Cpu, "CPU"),
+                (ProcessSort::Memory, "RAM"),
+                (ProcessSort::Pid, "PID"),
+                (ProcessSort::Name, tr("Programa", "App")),
+                (ProcessSort::Arguments, tr("Comando", "Command")),
+                (ProcessSort::Threads, tr("Hilos", "Threads")),
+                (ProcessSort::Owner, tr("Usuario", "User")),
+            ] {
+                if self.prefs.private && sort == ProcessSort::Arguments {
+                    continue;
+                }
+                let selected = self.process_sort == sort;
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(label).size(13.))
+                            .selected(selected)
+                            .fill(if selected {
+                                with_alpha(tertiary(), 78)
+                            } else {
+                                with_alpha(secondary(), 20)
+                            })
+                            .stroke(Stroke::new(
+                                1.,
+                                if selected {
+                                    with_alpha(tertiary(), 110)
+                                } else {
+                                    with_alpha(secondary(), 38)
+                                },
+                            ))
+                            .corner_radius(14.)
+                            .min_size(Vec2::new(50., 38.)),
+                    )
+                    .clicked()
+                {
+                    if self.process_sort == sort {
+                        self.process_descending = !self.process_descending;
+                    } else {
+                        self.process_sort = sort;
+                        self.process_descending = matches!(
+                            sort,
+                            ProcessSort::Cpu | ProcessSort::Memory | ProcessSort::Threads
+                        );
                     }
                 }
-            },
-        );
+            }
+        });
         let filter = self.process_filter.to_lowercase();
         let mut rows: Vec<_> = self
             .process_rows
@@ -806,55 +839,65 @@ impl App {
             }
         });
         ui.add_space(12.);
-        panel_icon(ui, "Procesos activos", Icon::Processes, blue(), |ui| {
-            let table_width = ui.available_width();
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} procesos  ·  Color y barra según el máximo de cada columna",
-                        rows.len()
-                    ))
-                    .color(muted())
-                    .size(12.),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        panel_icon(
+            ui,
+            tr("Procesos activos", "Active processes"),
+            Icon::Processes,
+            blue(),
+            |ui| {
+                let table_width = ui.available_width();
+                ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(if self.process_descending {
-                            "↓"
-                        } else {
-                            "↑"
-                        })
-                        .color(teal())
-                        .size(13.),
+                        egui::RichText::new(trf!(
+                            "{} procesos  ·  Rojo desde 3% de CPU",
+                            "{} processes  ·  Red at 3% CPU",
+                            rows.len()
+                        ))
+                        .color(muted())
+                        .size(12.),
                     );
-                    ui.label(
-                        egui::RichText::new(sort_label(self.process_sort))
-                            .color(muted())
-                            .size(12.),
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(if self.process_descending {
+                                "↓"
+                            } else {
+                                "↑"
+                            })
+                            .color(teal())
+                            .size(13.),
+                        );
+                        ui.label(
+                            egui::RichText::new(sort_label(self.process_sort))
+                                .color(muted())
+                                .size(12.),
+                        );
+                    });
                 });
-            });
-            if rows.is_empty() {
-                ui.label("No hay procesos que coincidan con el filtro.");
-            }
-            process_header(ui, table_width, true);
-            let scale = ProcessScale::new(&rows, self.system.total_memory());
-            for row in &rows {
-                if process_row(
-                    ui,
-                    row,
-                    true,
-                    self.selected_process == Some(row.pid),
-                    scale,
-                    self.process_history.get(&row.pid),
-                ) {
-                    self.selected_process = Some(row.pid);
-                    self.confirm = None;
-                    self.process_drawer_open = true;
-                    self.drawer_opened_at = Some(Instant::now());
+                if rows.is_empty() {
+                    ui.label(tr(
+                        "No hay procesos que coincidan con el filtro.",
+                        "No matching processes.",
+                    ));
                 }
-            }
-        });
+                process_header(ui, table_width, true);
+                let scale = ProcessScale::new(&rows, self.system.total_memory());
+                for row in &rows {
+                    if process_row(
+                        ui,
+                        row,
+                        true,
+                        self.selected_process == Some(row.pid),
+                        scale,
+                        self.process_history.get(&row.pid),
+                    ) {
+                        self.selected_process = Some(row.pid);
+                        self.confirm = None;
+                        self.process_drawer_open = true;
+                        self.drawer_opened_at = Some(Instant::now());
+                    }
+                }
+            },
+        );
     }
 }
 
@@ -866,7 +909,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.theme_pending {
-            install_palette(self.scheme.for_mode(self.light));
+            install_palette(self.active_scheme().for_mode(self.light));
             apply_egui_palette(&ctx);
             self.theme_pending = false;
         }
@@ -877,12 +920,12 @@ impl eframe::App for App {
                 let modified = std::fs::metadata(path)
                     .ok()
                     .and_then(|metadata| metadata.modified().ok());
-                if modified.is_some() && modified != self.palette_modified {
-                    if let Some(palette) = parse_system_palette(path) {
-                        self.scheme = palette;
-                        install_palette(palette.for_mode(self.light));
+                if modified != self.palette_modified {
+                    self.scheme = modified.and_then(|_| parse_system_palette(path));
+                    self.palette_modified = modified;
+                    if !self.prefs.builtin {
+                        install_palette(self.active_scheme().for_mode(self.light));
                         apply_egui_palette(&ctx);
-                        self.palette_modified = modified;
                         ctx.request_repaint();
                     }
                 }
@@ -893,6 +936,7 @@ impl eframe::App for App {
         self.suspended = self.paused
             || (self.prefs.auto_pause
                 && ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false)));
+        settings::activate(self.prefs, self.suspended);
         self.ping_enabled
             .store(!self.suspended, std::sync::atomic::Ordering::Relaxed);
         let interval = Duration::from_millis(self.prefs.interval());
@@ -906,7 +950,7 @@ impl eframe::App for App {
             }
             settings::record_times(&self.sample_times);
         }
-        settings::activate(self.prefs, self.suspended);
+
         ctx.request_repaint_after(if self.suspended {
             Duration::from_secs(1)
         } else {
@@ -1005,16 +1049,16 @@ impl eframe::App for App {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.heading(
-                                            egui::RichText::new("Panel general")
+                                            egui::RichText::new(tr("Panel general","Overview"))
                                                 .color(secondary())
                                                 .size(22.)
                                                 .strong(),
                                         );
                                         ui.label(
                                             egui::RichText::new(if self.suspended {
-                                                "En pausa  ·  Ctrl + P"
+                                                tr("En pausa  ·  Ctrl + P","Paused  ·  Ctrl + P")
                                             } else {
-                                                "Actividad del sistema en tiempo real"
+                                                tr("Actividad del sistema en tiempo real","Live system activity")
                                             })
                                             .color(muted())
                                             .size(11.),
@@ -1046,11 +1090,10 @@ impl eframe::App for App {
                                         ),
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
-                                            panel_icon(ui, "Uso de CPU", Icon::Cpu, teal(), |ui| {
+                                            panel_icon(ui, tr("Uso de CPU","CPU usage"), Icon::Cpu, teal(), |ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "Media  {:.1}%    ·    Pico  {:.1}%",
+                                                        egui::RichText::new(trf!("Media  {:.1}%    ·    Pico  {:.1}%","Avg  {:.1}%    ·    Peak  {:.1}%",
                                                             average(&self.cpu_history),
                                                             self.cpu_history
                                                                 .iter()
@@ -1068,9 +1111,9 @@ impl eframe::App for App {
                                                             ui.colored_label(
                                                                 teal(),
                                                                 if self.suspended {
-                                                                    "En pausa"
+                                                                    tr("En pausa","Paused")
                                                                 } else {
-                                                                    "En vivo"
+                                                                    tr("En vivo","Live")
                                                                 },
                                                             );
                                                         },
@@ -1089,14 +1132,14 @@ impl eframe::App for App {
                                         |ui| {
                                             panel_icon(
                                                 ui,
-                                                "Historial",
+                                                tr("Historial","History"),
                                                 Icon::Chart,
                                                 purple(),
                                                 |ui| {
                                                     ui.horizontal(|ui| {
                                                         ui.label(
                                                             egui::RichText::new(
-                                                                "CPU y RAM  ·  Muestras por minuto",
+                                                                tr("CPU y RAM  ·  Muestras por minuto","CPU and RAM  ·  Per minute"),
                                                             )
                                                             .color(muted())
                                                             .size(12.),
@@ -1109,11 +1152,10 @@ impl eframe::App for App {
                                     );
                                 });
                                 ui.add_space(16.);
-                                panel_icon(ui, "Procesos", Icon::Processes, blue(), |ui| {
+                                panel_icon(ui, tr("Procesos","Processes"), Icon::Processes, blue(), |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            egui::RichText::new(format!(
-                                                "Top 5 de {}  ·  Color y barra según el máximo",
+                                            egui::RichText::new(trf!("Top 5 de {}  ·  Rojo desde 3% de CPU","Top 5 of {}  ·  Red at 3% CPU",
                                                 self.process_rows.len()
                                             ))
                                             .color(muted())
@@ -1124,7 +1166,7 @@ impl eframe::App for App {
                                             |ui| {
                                                 if ui
                                                     .add(
-                                                        egui::Button::new("Ver todos")
+                                                        egui::Button::new(tr("Ver todos","View all"))
                                                             .corner_radius(12.)
                                                             .fill(with_alpha(tertiary(), 35))
                                                             .min_size(Vec2::new(86., 26.)),
@@ -1347,9 +1389,11 @@ impl App {
                                             .color(secondary()),
                                     );
                                     ui.label(
-                                        egui::RichText::new(format!(
+                                        egui::RichText::new(trf!(
                                             "Proceso {} · {}",
-                                            row.pid, row.status
+                                            "Process {} · {}",
+                                            row.pid,
+                                            row.status
                                         ))
                                         .size(13.)
                                         .color(muted()),
@@ -1383,20 +1427,24 @@ impl App {
                         let metrics = [
                             ("CPU", format!("{:.1}%", row.cpu), heat(row.cpu / scale.cpu)),
                             (
-                                "Memoria",
+                                tr("Memoria", "Memory"),
                                 compact_bytes(row.memory),
                                 heat(row.memory as f32 / scale.memory as f32),
                             ),
-                            ("Hilos", row.threads.to_string(), purple()),
-                            ("Usuario", row.owner.clone(), muted()),
+                            (tr("Hilos", "Threads"), row.threads.to_string(), purple()),
+                            (tr("Usuario", "User"), row.owner.clone(), muted()),
                             (
-                                "Padre",
+                                tr("Padre", "Parent"),
                                 row.parent
                                     .map(|pid| pid.to_string())
                                     .unwrap_or_else(|| "—".into()),
                                 muted(),
                             ),
-                            ("Activo", format_duration(row.runtime), muted()),
+                            (
+                                tr("Activo", "Uptime"),
+                                format_duration(row.runtime),
+                                muted(),
+                            ),
                         ];
                         for row_index in 0..3 {
                             panel.scope(|ui| {
@@ -1428,20 +1476,20 @@ impl App {
                             ui.separator();
                             detail_section(
                                 ui,
-                                "Ejecutable",
+                                tr("Ejecutable", "Executable"),
                                 if row.executable.is_empty() {
-                                    "No disponible"
+                                    tr("No disponible", "Unavailable")
                                 } else {
                                     &row.executable
                                 },
                             );
                             detail_section(
                                 ui,
-                                "Comando",
+                                tr("Comando", "Command"),
                                 if self.prefs.private {
-                                    "Oculto por privacidad"
+                                    tr("Oculto por privacidad", "Hidden for privacy")
                                 } else if row.command.is_empty() {
-                                    "No disponible"
+                                    tr("No disponible", "Unavailable")
                                 } else {
                                     &row.command
                                 },
@@ -1453,7 +1501,9 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        egui::RichText::new("Lectura").color(muted()).size(12.),
+                                        egui::RichText::new(tr("Lectura", "Read"))
+                                            .color(muted())
+                                            .size(12.),
                                     );
                                     ui.label(
                                         egui::RichText::new(bytes(row.read))
@@ -1464,7 +1514,9 @@ impl App {
                                 ui.add_space(28.);
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        egui::RichText::new("Escritura").color(muted()).size(12.),
+                                        egui::RichText::new(tr("Escritura", "Written"))
+                                            .color(muted())
+                                            .size(12.),
                                     );
                                     ui.label(
                                         egui::RichText::new(bytes(row.written))
@@ -1478,17 +1530,26 @@ impl App {
                             ui.set_opacity(chart_alpha);
                             ui.add_space(12.);
                             ui.label(
-                                egui::RichText::new("Historial de CPU y memoria")
-                                    .color(secondary())
-                                    .size(14.)
-                                    .strong(),
+                                egui::RichText::new(tr(
+                                    "Historial de CPU y memoria",
+                                    "CPU and memory history",
+                                ))
+                                .color(secondary())
+                                .size(14.)
+                                .strong(),
                             );
                             let history = self.process_history.get(&row.pid);
                             if let Some(history) = history {
                                 let graph_height = (content_rect.height() - 475.).clamp(156., 280.);
                                 process_history_chart(ui, history, graph_height);
                             } else {
-                                ui.label(egui::RichText::new("Recopilando datos…").color(muted()));
+                                ui.label(
+                                    egui::RichText::new(tr(
+                                        "Recopilando datos…",
+                                        "Collecting data…",
+                                    ))
+                                    .color(muted()),
+                                );
                             }
                         });
                     });
@@ -1515,13 +1576,13 @@ impl App {
                                 [action_size.x, action_size.y],
                                 egui::Button::new(
                                     egui::RichText::new(if self.prefs.readonly {
-                                        "Solo lectura"
+                                        tr("Solo lectura", "Read-only")
                                     } else if self.suspended {
-                                        "Monitor en pausa"
+                                        tr("Monitor en pausa", "Monitoring paused")
                                     } else if confirmed {
-                                        "Confirmar finalización"
+                                        tr("Confirmar finalización", "Confirm termination")
                                     } else {
-                                        "Terminar proceso"
+                                        tr("Terminar proceso", "End process")
                                     })
                                     .color(accent(0xff9e9e, 0x9c1632))
                                     .strong(),
@@ -1549,8 +1610,9 @@ impl App {
                                 .filter(|p| p.start_time() == row.started)
                             {
                                 if !process.kill() {
-                                    self.error = Some(format!(
+                                    self.error = Some(trf!(
                                         "No se pudo finalizar el proceso {}",
+                                        "Could not end process {}",
                                         row.pid
                                     ));
                                 } else {
@@ -1671,12 +1733,15 @@ impl ProcessScale {
         Self::from_iter(rows.iter().copied(), total)
     }
     fn from_iter<'a>(rows: impl Iterator<Item = &'a ProcessRow>, total: u64) -> Self {
-        let (cpu, memory) = rows.fold((0.1_f32, 1_u64), |(cpu, memory), p| {
-            (cpu.max(p.cpu), memory.max(p.memory))
-        });
+        let limit = settings::current().ram_limit;
+        let memory = if limit == 0 {
+            rows.map(|p| p.memory).max().unwrap_or(1)
+        } else {
+            total / 100 * limit as u64
+        };
         Self {
-            cpu,
-            memory,
+            cpu: 3.,
+            memory: memory.max(1),
             total: total.max(1),
         }
     }
@@ -1696,15 +1761,15 @@ fn process_header(ui: &mut egui::Ui, width: f32, full: bool) {
             color,
         )
     };
-    header(0.01, "Programa  /  PID", muted());
+    header(0.01, tr("Programa  /  PID", "App  /  PID"), muted());
     if full {
-        header(0.31, "Usuario", muted());
-        header(0.45, "Hilos", purple());
+        header(0.31, tr("Usuario", "User"), muted());
+        header(0.45, tr("Hilos", "Threads"), purple());
     } else {
-        header(0.31, "Actividad de CPU", muted());
+        header(0.31, tr("Actividad de CPU", "CPU activity"), muted());
     }
     header(0.56, "CPU", secondary());
-    header(0.79, "Memoria", secondary());
+    header(0.79, tr("Memoria", "Memory"), secondary());
 }
 
 fn process_row(
@@ -1759,32 +1824,25 @@ fn process_row(
         tint,
     );
     let left = badge.right() + 10.;
-    let name_painter = p.with_clip_rect(Rect::from_min_max(
-        Pos2::new(left, r.top()),
-        Pos2::new(center(0.30).x, r.bottom()),
-    ));
-    name_painter.text(
-        Pos2::new(left, r.center().y - 8.),
-        egui::Align2::LEFT_CENTER,
-        &row.name,
-        egui::FontId::proportional(14.),
-        secondary(),
-    );
-    name_painter.text(
-        Pos2::new(left, r.center().y + 9.),
-        egui::Align2::LEFT_CENTER,
-        if full && !row.command.is_empty() {
-            format!(
-                "PID {}  ·  {}",
-                row.pid,
-                row.command.chars().take(90).collect::<String>()
-            )
-        } else {
-            format!("PID {}  ·  {}", row.pid, row.owner)
-        },
-        egui::FontId::proportional(11.),
-        muted(),
-    );
+    let line = |y, text, size, color| {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text, egui::FontId::proportional(size), color);
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((center(0.30).x - left - 4.).max(1.));
+        let galley = p.layout_job(job);
+        p.galley(
+            Pos2::new(left, r.center().y + y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+    };
+    line(-8., row.name.clone(), 14., secondary());
+    let detail = if full && !row.command.is_empty() {
+        row.command.chars().take(90).collect::<String>()
+    } else {
+        row.owner.clone()
+    };
+    line(9., format!("PID {}  ·  {}", row.pid, detail), 11., muted());
     if full {
         p.with_clip_rect(Rect::from_min_max(
             r.min,
@@ -1821,7 +1879,7 @@ fn process_row(
             p.rect_filled(
                 Rect::from_min_size(Pos2::new(x, r.center().y + 13. - h), Vec2::new(4., h)),
                 2.,
-                with_alpha(heat(s.0 / max), (85. + 165. * s.0 / max) as u8),
+                with_alpha(heat(s.0 / scale.cpu), (85. + 165. * s.0 / max) as u8),
             );
         }
     }
@@ -1866,13 +1924,13 @@ fn process_row(
 
 fn sort_label(sort: ProcessSort) -> &'static str {
     match sort {
-        ProcessSort::Cpu => "CPU total",
-        ProcessSort::Memory => "Memoria",
+        ProcessSort::Cpu => tr("CPU total", "Total CPU"),
+        ProcessSort::Memory => tr("Memoria", "Memory"),
         ProcessSort::Pid => "PID",
-        ProcessSort::Name => "Programa",
-        ProcessSort::Arguments => "Comando",
-        ProcessSort::Threads => "Hilos",
-        ProcessSort::Owner => "Usuario",
+        ProcessSort::Name => tr("Programa", "App"),
+        ProcessSort::Arguments => tr("Comando", "Command"),
+        ProcessSort::Threads => tr("Hilos", "Threads"),
+        ProcessSort::Owner => tr("Usuario", "User"),
     }
 }
 
@@ -1885,7 +1943,7 @@ fn process_program(process: &sysinfo::Process) -> String {
         .exe()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "proceso desconocido".into())
+        .unwrap_or_else(|| tr("proceso desconocido", "unknown process").into())
 }
 
 fn compact_bytes(bytes: u64) -> String {
@@ -2002,43 +2060,48 @@ impl App {
                 icon: Icon::Cpu,
                 color: teal(),
                 value: format!("{cpu:.1}%"),
-                caption: format!("Media  {:.1}%", average(&self.cpu_history)),
+                caption: trf!("Media  {:.1}%", "Avg  {:.1}%", average(&self.cpu_history)),
                 samples: self.cpu_history.iter().copied().collect(),
                 level: cpu / 100.,
                 page: Some(Page::Cpu),
             },
             Summary {
-                title: "Memoria",
+                title: tr("Memoria", "Memory"),
                 icon: Icon::Memory,
                 color: blue(),
                 value: format!("{:.1} GB", self.sample.ram_used),
-                caption: format!("{:.0}% de {:.1} GB", 100. * ram, self.sample.ram_total),
+                caption: trf!(
+                    "{:.0}% de {:.1} GB",
+                    "{:.0}% of {:.1} GB",
+                    100. * ram,
+                    self.sample.ram_total
+                ),
                 samples: self.memory_history.iter().map(|v| v.0).collect(),
                 level: ram,
                 page: Some(Page::Memory),
             },
             Summary {
-                title: "Descarga",
+                title: tr("Descarga", "Download"),
                 icon: Icon::Network,
                 color: purple(),
                 value: speed(self.sample.down),
-                caption: format!("Subida  {}", speed(self.sample.up)),
+                caption: trf!("Subida  {}", "Upload  {}", speed(self.sample.up)),
                 samples: self.download_history.iter().copied().collect(),
                 level: 0.,
                 page: Some(Page::Network),
             },
             if let Some(b) = battery {
                 Summary {
-                    title: "Batería",
+                    title: tr("Batería", "Battery"),
                     icon: Icon::Battery,
                     color: amber(),
                     value: format!("{b}%"),
                     caption: if charging {
-                        "Cargando"
+                        tr("Cargando", "Charging")
                     } else if b == 100 {
-                        "Completa"
+                        tr("Completa", "Full")
                     } else {
-                        "En uso"
+                        tr("En uso", "In use")
                     }
                     .into(),
                     samples: vec![],
@@ -2047,11 +2110,11 @@ impl App {
                 }
             } else {
                 Summary {
-                    title: "Procesos",
+                    title: tr("Procesos", "Processes"),
                     icon: Icon::Processes,
                     color: amber(),
                     value: self.process_rows.len().to_string(),
-                    caption: "Ver actividad".into(),
+                    caption: tr("Ver actividad", "View activity").into(),
                     samples: vec![],
                     level: 0.,
                     page: Some(Page::Processes),
@@ -2506,7 +2569,7 @@ fn chart_scaled(ui: &mut egui::Ui, data: &VecDeque<f32>, color: Color32) {
     let max = values.iter().copied().fold(1., f32::max) * 1.08;
     draw_chart(
         ui,
-        &[("Tráfico", &values, color)],
+        &[(tr("Tráfico", "Traffic"), &values, color)],
         max,
         1,
         ChartUnits::Bytes,
@@ -2748,7 +2811,12 @@ fn draw_chart_with_height(
         }
         let x = plot.left() + plot.width() * ratio;
         let label = if elapsed == 0 {
-            if settings::paused() { "Pausa" } else { "Ahora" }.to_owned()
+            if settings::paused() {
+                tr("Pausa", "Paused")
+            } else {
+                tr("Ahora", "Now")
+            }
+            .to_owned()
         } else if elapsed >= 60 {
             format!("−{} min", elapsed / 60)
         } else {
@@ -2812,11 +2880,16 @@ fn draw_chart_with_height(
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(if elapsed == 0 {
-                        if settings::paused() { "Pausa" } else { "Ahora" }.to_owned()
+                        if settings::paused() {
+                            tr("Pausa", "Paused")
+                        } else {
+                            tr("Ahora", "Now")
+                        }
+                        .to_owned()
                     } else if elapsed >= 60 {
-                        format!("Hace {} min", elapsed / 60)
+                        trf!("Hace {} min", "{} min ago", elapsed / 60)
                     } else {
-                        format!("Hace {elapsed} s")
+                        trf!("Hace {elapsed} s", "{elapsed} s ago")
                     })
                     .strong(),
                 );
@@ -2928,27 +3001,27 @@ fn clock_widget(ui: &mut egui::Ui) {
         return;
     }
     let month = [
-        "ENERO",
-        "FEBRERO",
-        "MARZO",
-        "ABRIL",
-        "MAYO",
-        "JUNIO",
-        "JULIO",
-        "AGOSTO",
-        "SEPTIEMBRE",
-        "OCTUBRE",
-        "NOVIEMBRE",
-        "DICIEMBRE",
+        tr("ENERO", "JANUARY"),
+        tr("FEBRERO", "FEBRUARY"),
+        tr("MARZO", "MARCH"),
+        tr("ABRIL", "APRIL"),
+        tr("MAYO", "MAY"),
+        tr("JUNIO", "JUNE"),
+        tr("JULIO", "JULY"),
+        tr("AGOSTO", "AUGUST"),
+        tr("SEPTIEMBRE", "SEPTEMBER"),
+        tr("OCTUBRE", "OCTOBER"),
+        tr("NOVIEMBRE", "NOVEMBER"),
+        tr("DICIEMBRE", "DECEMBER"),
     ][now.month0() as usize];
     let weekday = match now.weekday() {
-        chrono::Weekday::Mon => "Lunes",
-        chrono::Weekday::Tue => "Martes",
-        chrono::Weekday::Wed => "Miércoles",
-        chrono::Weekday::Thu => "Jueves",
-        chrono::Weekday::Fri => "Viernes",
-        chrono::Weekday::Sat => "Sábado",
-        chrono::Weekday::Sun => "Domingo",
+        chrono::Weekday::Mon => tr("Lunes", "Monday"),
+        chrono::Weekday::Tue => tr("Martes", "Tuesday"),
+        chrono::Weekday::Wed => tr("Miércoles", "Wednesday"),
+        chrono::Weekday::Thu => tr("Jueves", "Thursday"),
+        chrono::Weekday::Fri => tr("Viernes", "Friday"),
+        chrono::Weekday::Sat => tr("Sábado", "Saturday"),
+        chrono::Weekday::Sun => tr("Domingo", "Sunday"),
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(316., 66.), egui::Sense::hover());
     paint_glass_surface(ui, rect, 18.);

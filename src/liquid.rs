@@ -78,7 +78,7 @@ pub fn sidebar_header(
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Expandir barra lateral");
+            .on_hover_text(tr("Expandir barra lateral", "Expand sidebar"));
         if resp.clicked() {
             requested = Some(false);
         }
@@ -117,7 +117,7 @@ pub fn sidebar_header(
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Contraer barra lateral");
+            .on_hover_text(tr("Contraer barra lateral", "Collapse sidebar"));
         ink.circle_filled(
             button.center(),
             17.,
