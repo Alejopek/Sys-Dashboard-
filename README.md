@@ -8,12 +8,14 @@ Panel de monitoreo del sistema de escritorio, implementado en Rust. La aplicaci�
 
 - Tarjetas de CPU, memoria y red con acceso directo a sus gráficos.
 - Colores de Caelestia y acentos diferenciados para cada recurso.
+- Reloj con dígitos que caen al cambiar los segundos, minutos y horas.
+- Modo claro y oscuro con transición radial desde el botón de la barra lateral. La elección se guarda en SysDash y conserva los acentos de Caelestia.
 - Barra lateral integrada al marco. Usá el botón junto a SysDash para contraerla y el logo para expandirla.
 - Historial por núcleo lógico con carga y frecuencia. Si el controlador no informa el uso de GPU, se muestra su frecuencia cuando está disponible.
 - Gráficos de RAM y swap con escala ajustada al intervalo visible. Los discos muestran su ocupación y espacio libre. Los montajes de solo lectura se listan por separado.
 - Tráfico de red, ping, jitter y totales por interfaz. Hacé clic en una interfaz para copiar la IP.
 - Cinco procesos principales por CPU o memoria, con un historial de actividad por proceso.
-- Búsqueda por programa, PID, comando o usuario. Seleccioná una fila para abrir los detalles y presioná Esc para volver.
+- Búsqueda por programa, PID, comando o usuario. Seleccioná una fila para abrir el panel lateral de detalles. Podés desplazarte por el contenido y presionar Esc para volver.
 - Gráficas de uso e historial local.
 - Historial persistido en SQLite.
 

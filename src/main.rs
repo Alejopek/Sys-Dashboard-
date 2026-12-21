@@ -1,7 +1,8 @@
 mod feedback;
 mod liquid;
+mod theme;
 mod views;
-use chrono::Datelike;
+use chrono::{Datelike, Timelike};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use feedback::{Cue, age, spring};
 use rusqlite::{Connection, params};
@@ -138,7 +139,11 @@ fn parse_system_palette(path: &std::path::Path) -> Option<Palette> {
 }
 
 fn apply_egui_palette(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
+    let mut visuals = if theme::light() {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
     let accent = tertiary();
     let foreground = secondary();
     let border = glass_border();
@@ -218,6 +223,10 @@ struct Sample {
     up: u64,
 }
 struct App {
+    light: bool,
+    theme_pending: bool,
+    scheme: Palette,
+    drawer_motion: liquid::SidebarMotion,
     indicator: feedback::Indicator,
     sidebar_motion: liquid::SidebarMotion,
     sound: bool,
@@ -295,10 +304,11 @@ impl App {
             .as_deref()
             .and_then(|path| std::fs::metadata(path).ok())
             .and_then(|metadata| metadata.modified().ok());
-        if let Some(palette) = palette_path.as_deref().and_then(parse_system_palette) {
-            install_palette(palette);
-        }
-        apply_egui_palette(ctx);
+        let scheme = palette_path
+            .as_deref()
+            .and_then(parse_system_palette)
+            .unwrap_or(Palette::FALLBACK);
+        ctx.add_plugin(theme::Ink::default());
         let mut system = System::new_all().expect("No se pudo inicializar sysinfo");
         system.refresh_all();
         let mut networks = Networks::new_with_refreshed_list().expect("No se pudo leer la red");
@@ -334,6 +344,13 @@ impl App {
         let _ = db.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
         );
+        let light = db
+            .query_row("SELECT value FROM settings WHERE key='light'", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(false);
+        install_palette(scheme.for_mode(light));
+        apply_egui_palette(ctx);
         let sound = db
             .query_row("SELECT value FROM settings WHERE key='sound'", [], |r| {
                 r.get(0)
@@ -355,6 +372,10 @@ impl App {
             }
         });
         Self {
+            light,
+            theme_pending: false,
+            scheme,
+            drawer_motion: Default::default(),
             entered: None,
             sound,
             indicator: Default::default(),
@@ -787,6 +808,11 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.theme_pending {
+            install_palette(self.scheme.for_mode(self.light));
+            apply_egui_palette(&ctx);
+            self.theme_pending = false;
+        }
         let drawer_before = self.process_drawer_open;
         if self.last_palette_check.elapsed() >= Duration::from_millis(500) {
             self.last_palette_check = Instant::now();
@@ -796,7 +822,8 @@ impl eframe::App for App {
                     .and_then(|metadata| metadata.modified().ok());
                 if modified.is_some() && modified != self.palette_modified {
                     if let Some(palette) = parse_system_palette(path) {
-                        install_palette(palette);
+                        self.scheme = palette;
+                        install_palette(palette.for_mode(self.light));
                         apply_egui_palette(&ctx);
                         self.palette_modified = modified;
                         ctx.request_repaint();
@@ -812,8 +839,11 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_millis(200));
         let viewport = ui.max_rect();
-        ui.painter()
-            .rect_filled(viewport, 0., with_alpha(primary(), 130));
+        ui.painter().rect_filled(
+            viewport,
+            0.,
+            with_alpha(primary(), if theme::light() { 208 } else { 130 }),
+        );
         let collapsed = self.sidebar_collapsed.unwrap_or(viewport.width() < 960.);
         let (position, velocity) = self
             .sidebar_motion
@@ -1039,6 +1069,9 @@ impl eframe::App for App {
                             });
                     });
             });
+        if self.process_drawer_open && !drawer_before {
+            self.drawer_motion.start_opening(ctx.input(|i| i.time));
+        }
         self.draw_process_drawer(ui.ctx(), viewport);
         if drawer_before != self.process_drawer_open && self.sound {
             feedback::play(if self.process_drawer_open {
@@ -1062,20 +1095,19 @@ impl App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.process_drawer_open = false;
         }
-        let progress = ctx.animate_bool_with_time_and_easing(
-            drawer_animation_id,
-            self.process_drawer_open,
-            0.32,
-            egui::emath::easing::cubic_in_out,
-        );
-        if (self.process_drawer_open && drawer_age < 0.8) || (progress > 0.001 && progress < 0.999)
+        let (progress, velocity) = self
+            .drawer_motion
+            .advance(ctx.input(|i| i.time), !self.process_drawer_open);
+        if velocity != 0.
+            || (self.process_drawer_open && (drawer_age < 0.8 || progress != 1.))
+            || (!self.process_drawer_open && progress != 0.)
         {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            ctx.request_repaint();
         }
         let stage = |name: &'static str, delay: f32| {
             let animated = ctx.animate_bool_with_time(
                 drawer_animation_id.with(egui::IdSalt::new(name)),
-                self.process_drawer_open && drawer_age >= delay * 0.48,
+                self.process_drawer_open && drawer_age >= delay * 0.27,
                 0.18,
             );
             if !self.process_drawer_open && progress > 0.001 {
@@ -1117,7 +1149,11 @@ impl App {
                 let (rect, response) =
                     ui.allocate_exact_size(viewport.size(), egui::Sense::click());
                 let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 0., with_alpha(primary(), (progress * 198.) as u8));
+                painter.rect_filled(
+                    rect,
+                    0.,
+                    with_alpha(primary(), (progress.clamp(0., 1.) * 134.) as u8),
+                );
                 if response.clicked() {
                     self.process_drawer_open = false;
                 }
@@ -1126,15 +1162,15 @@ impl App {
         let drawer_width = (viewport.width() * 0.36)
             .clamp(410., 520.)
             .min(viewport.width() - 36.);
-        let drawer_height = (viewport.height() - 36.).max(300.);
-        // Keep the panel fully offscreen at the start; the drawer itself stays
-        // opaque while it travels into its resting position.
+        let drawer_height = viewport.height();
+        let reveal = progress.clamp(0., 1.) * drawer_width + (progress - 1.).max(0.) * 130.;
         let drawer_position = Pos2::new(
-            viewport.right() + 18. - (drawer_width + 36.) * progress,
-            viewport.top() + 18.,
+            viewport.right() + 36. - reveal - 36. * progress.clamp(0., 1.),
+            viewport.top(),
         );
         egui::Area::new(drawer_area_id)
             .order(egui::Order::Foreground)
+            .fade_in(false)
             .fixed_pos(drawer_position)
             .constrain(false)
             .movable(false)
@@ -1143,7 +1179,11 @@ impl App {
                     Vec2::new(drawer_width, drawer_height),
                     egui::Sense::hover(),
                 );
-                paint_glass_surface(ui, rect, 26.);
+                let rail = Rect::from_min_max(
+                    rect.min,
+                    Pos2::new(rect.right().max(viewport.right()), rect.bottom()),
+                );
+                liquid::drawer(ui, rail, velocity);
                 let inner = rect.shrink(24.);
                 let action_size = Vec2::new(inner.width(), 42.);
                 let action_rect = Rect::from_min_size(
@@ -1161,136 +1201,164 @@ impl App {
                         .id_salt(("process-drawer-content", row.pid)),
                 );
                 panel.set_clip_rect(content_rect);
-                panel.scope(|ui| {
-                    ui.set_opacity(title_alpha);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                egui::RichText::new(&row.name)
-                                    .size(22.)
-                                    .strong()
-                                    .color(secondary()),
+                egui::ScrollArea::vertical()
+                    .id_salt(("process-body", row.pid))
+                    .auto_shrink([false, false])
+                    .show(&mut panel, |panel| {
+                        panel.scope(|ui| {
+                            ui.set_opacity(title_alpha);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&row.name)
+                                            .size(22.)
+                                            .strong()
+                                            .color(secondary()),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Proceso {} · {}",
+                                            row.pid, row.status
+                                        ))
+                                        .size(13.)
+                                        .color(muted()),
+                                    );
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Min),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("×").size(22.),
+                                                )
+                                                .corner_radius(18.)
+                                                .min_size(Vec2::splat(38.)),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.process_drawer_open = false;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                        panel.add_space(14.);
+                        let col_width = (inner.width() - 20.) / 2.;
+                        let scale = ProcessScale::from_iter(
+                            self.process_rows.iter(),
+                            self.system.total_memory(),
+                        );
+                        let metrics = [
+                            ("CPU", format!("{:.1}%", row.cpu), heat(row.cpu / scale.cpu)),
+                            (
+                                "Memoria",
+                                compact_bytes(row.memory),
+                                heat(row.memory as f32 / scale.memory as f32),
+                            ),
+                            ("Hilos", row.threads.to_string(), purple()),
+                            ("Usuario", row.owner.clone(), muted()),
+                            (
+                                "Padre",
+                                row.parent
+                                    .map(|pid| pid.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                                muted(),
+                            ),
+                            ("Activo", format_duration(row.runtime), muted()),
+                        ];
+                        for row_index in 0..3 {
+                            panel.scope(|ui| {
+                                ui.set_opacity(metrics_alpha[row_index]);
+                                ui.horizontal(|ui| {
+                                    let (left, right) =
+                                        (&metrics[row_index * 2], &metrics[row_index * 2 + 1]);
+                                    process_detail_chip(
+                                        ui,
+                                        col_width,
+                                        left.0,
+                                        left.1.clone(),
+                                        left.2,
+                                    );
+                                    ui.add_space(12.);
+                                    process_detail_chip(
+                                        ui,
+                                        col_width,
+                                        right.0,
+                                        right.1.clone(),
+                                        right.2,
+                                    );
+                                });
+                            });
+                            panel.add_space(8.);
+                        }
+                        panel.scope(|ui| {
+                            ui.set_opacity(details_alpha);
+                            ui.separator();
+                            detail_section(
+                                ui,
+                                "Ejecutable",
+                                if row.executable.is_empty() {
+                                    "No disponible"
+                                } else {
+                                    &row.executable
+                                },
                             );
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Proceso {} · {}",
-                                    row.pid, row.status
-                                ))
-                                .size(13.)
-                                .color(muted()),
+                            detail_section(
+                                ui,
+                                "Comando",
+                                if row.command.is_empty() {
+                                    "No disponible"
+                                } else {
+                                    &row.command
+                                },
                             );
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new("×").size(22.))
-                                        .corner_radius(18.)
-                                        .min_size(Vec2::splat(38.)),
-                                )
-                                .clicked()
-                            {
-                                self.process_drawer_open = false;
+                        panel.scope(|ui| {
+                            ui.set_opacity(io_alpha);
+                            ui.add_space(12.);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Lectura").color(muted()).size(12.),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(bytes(row.read))
+                                            .color(secondary())
+                                            .strong(),
+                                    );
+                                });
+                                ui.add_space(28.);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Escritura").color(muted()).size(12.),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(bytes(row.written))
+                                            .color(secondary())
+                                            .strong(),
+                                    );
+                                });
+                            });
+                        });
+                        panel.scope(|ui| {
+                            ui.set_opacity(chart_alpha);
+                            ui.add_space(12.);
+                            ui.label(
+                                egui::RichText::new("Historial de CPU y memoria")
+                                    .color(secondary())
+                                    .size(14.)
+                                    .strong(),
+                            );
+                            let history = self.process_history.get(&row.pid);
+                            if let Some(history) = history {
+                                let graph_height = (content_rect.height() - 475.).clamp(156., 280.);
+                                process_history_chart(ui, history, graph_height);
+                            } else {
+                                ui.label(egui::RichText::new("Recopilando datos…").color(muted()));
                             }
                         });
                     });
-                });
-                panel.add_space(14.);
-                let col_width = (inner.width() - 20.) / 2.;
-                let scale =
-                    ProcessScale::from_iter(self.process_rows.iter(), self.system.total_memory());
-                let metrics = [
-                    ("CPU", format!("{:.1}%", row.cpu), heat(row.cpu / scale.cpu)),
-                    (
-                        "Memoria",
-                        compact_bytes(row.memory),
-                        heat(row.memory as f32 / scale.memory as f32),
-                    ),
-                    ("Hilos", row.threads.to_string(), purple()),
-                    ("Usuario", row.owner.clone(), muted()),
-                    (
-                        "Padre",
-                        row.parent
-                            .map(|pid| pid.to_string())
-                            .unwrap_or_else(|| "—".into()),
-                        muted(),
-                    ),
-                    ("Activo", format_duration(row.runtime), muted()),
-                ];
-                for row_index in 0..3 {
-                    panel.scope(|ui| {
-                        ui.set_opacity(metrics_alpha[row_index]);
-                        ui.horizontal(|ui| {
-                            let (left, right) =
-                                (&metrics[row_index * 2], &metrics[row_index * 2 + 1]);
-                            process_detail_chip(ui, col_width, left.0, left.1.clone(), left.2);
-                            ui.add_space(12.);
-                            process_detail_chip(ui, col_width, right.0, right.1.clone(), right.2);
-                        });
-                    });
-                    panel.add_space(8.);
-                }
-                panel.scope(|ui| {
-                    ui.set_opacity(details_alpha);
-                    ui.separator();
-                    detail_section(
-                        ui,
-                        "Ejecutable",
-                        if row.executable.is_empty() {
-                            "No disponible"
-                        } else {
-                            &row.executable
-                        },
-                    );
-                    detail_section(
-                        ui,
-                        "Comando",
-                        if row.command.is_empty() {
-                            "No disponible"
-                        } else {
-                            &row.command
-                        },
-                    );
-                });
-                panel.scope(|ui| {
-                    ui.set_opacity(io_alpha);
-                    ui.add_space(12.);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new("Lectura").color(muted()).size(12.));
-                            ui.label(
-                                egui::RichText::new(bytes(row.read))
-                                    .color(secondary())
-                                    .strong(),
-                            );
-                        });
-                        ui.add_space(28.);
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new("Escritura").color(muted()).size(12.));
-                            ui.label(
-                                egui::RichText::new(bytes(row.written))
-                                    .color(secondary())
-                                    .strong(),
-                            );
-                        });
-                    });
-                });
-                panel.scope(|ui| {
-                    ui.set_opacity(chart_alpha);
-                    ui.add_space(12.);
-                    ui.label(
-                        egui::RichText::new("Historial de CPU y memoria")
-                            .color(secondary())
-                            .size(14.)
-                            .strong(),
-                    );
-                    let history = self.process_history.get(&row.pid);
-                    if let Some(history) = history {
-                        let graph_height = ui.available_height().clamp(80., 280.);
-                        process_history_chart(ui, history, graph_height);
-                    } else {
-                        ui.label(egui::RichText::new("Recopilando datos…").color(muted()));
-                    }
-                });
                 let mut footer = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(action_rect)
@@ -1300,12 +1368,15 @@ impl App {
                 footer.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.scope(|ui| {
                         ui.set_opacity(action_alpha);
+                        if !self.process_drawer_open || action_alpha < 0.95 {
+                            ui.disable();
+                        }
                         if ui
                             .add_sized(
                                 [action_size.x, action_size.y],
                                 egui::Button::new(
                                     egui::RichText::new("Terminar proceso")
-                                        .color(Color32::from_rgb(255, 158, 158))
+                                        .color(accent(0xff9e9e, 0x9c1632))
                                         .strong(),
                                 )
                                 .fill(Color32::from_rgba_unmultiplied(173, 54, 66, 58))
@@ -2495,6 +2566,44 @@ fn speed(n: u64) -> String {
     };
     format!("{v:.1} {u}")
 }
+fn rolling_time(
+    ui: &egui::Ui,
+    rect: Rect,
+    previous: chrono::NaiveTime,
+    current: chrono::NaiveTime,
+    phase: f32,
+) {
+    let old = previous.format("%H:%M:%S").to_string();
+    let new = current.format("%H:%M:%S").to_string();
+    let t = (phase / 0.34).min(1.);
+    let drop = 1. - (1. - t).powi(3);
+    if t < 1. {
+        ui.ctx().request_repaint();
+    } else {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f32((1. - phase).max(0.001)));
+    }
+    let p = ui.painter_at(rect);
+    for (i, (a, b)) in old.chars().zip(new.chars()).enumerate() {
+        let x = rect.left() + (i as f32 + 0.5) * rect.width() / 8.;
+        let draw = |digit: char, offset: f32| {
+            p.text(
+                Pos2::new(x, rect.center().y + offset * rect.height()),
+                egui::Align2::CENTER_CENTER,
+                digit,
+                egui::FontId::monospace(30.),
+                secondary(),
+            )
+        };
+        if a != b && t < 1. {
+            draw(a, drop);
+            draw(b, drop - 1.);
+        } else {
+            draw(b, 0.);
+        }
+    }
+}
+
 fn clock_widget(ui: &mut egui::Ui) {
     let now = chrono::Local::now();
     let month = [
@@ -2528,14 +2637,11 @@ fn clock_widget(ui: &mut egui::Ui) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     content.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.label(
-            egui::RichText::new(now.format("%H:%M:%S").to_string())
-                .monospace()
-                .size(30.)
-                .strong()
-                .color(secondary()),
-        );
-        ui.add_space(20.);
+        let (clock, _) = ui.allocate_exact_size(Vec2::new(153., 38.), egui::Sense::hover());
+        let previous = now - chrono::TimeDelta::seconds(1);
+        let phase = now.nanosecond() as f32 / 1e9;
+        rolling_time(ui, clock, previous.time(), now.time(), phase);
+        ui.add_space(8.);
         ui.separator();
         ui.add_space(12.);
         ui.allocate_ui_with_layout(
@@ -2598,6 +2704,34 @@ fn battery_info() -> (Option<u8>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_rolls_changed_digits_at_midnight() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::new(10., 40.), Vec2::new(153., 38.));
+        let prev = chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap();
+        let next = chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap();
+        for (phase, count) in [(0.07, 14), (0.5, 8)] {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                rolling_time(ui, rect, prev, next, phase)
+            });
+            let digits: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(digits.len(), count);
+            if phase < 0.34 {
+                assert!(digits[1].pos.y < digits[0].pos.y);
+            }
+        }
+    }
 
     #[test]
     fn process_heat_has_distinct_endpoints_and_midpoint() {

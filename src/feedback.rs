@@ -183,6 +183,16 @@ fn links(
     indicator.position(ui, target)
 }
 
+fn squash(t: f32) -> (f32, Vec2) {
+    let k = t.min(1. - t);
+    let stretch = ((k - 0.16) / 0.34).clamp(0., 1.);
+    let squash = (std::f32::consts::PI * (k / 0.16).min(1.)).sin().max(0.);
+    let offset = 10. * (2. * egui::emath::easing::cubic_in_out(t) - 1.);
+    let w = 18. + 11. * stretch - 3. * squash;
+    let h = 18. - 5. * stretch + 3. * squash;
+    (offset, Vec2::new(w, h))
+}
+
 impl App {
     pub fn navigation(&mut self, ui: &mut egui::Ui, open: f32) -> liquid::Tab {
         let compact = open < 0.48;
@@ -212,24 +222,18 @@ impl App {
                     self.error = Some(e.to_string());
                 }
             }
-            let t = ui.ctx().animate_bool_with_time(resp.id, self.sound, 0.16);
+            let t = ui.ctx().animate_bool_with_time(resp.id, self.sound, 0.35);
             let c = r.right_center() - Vec2::new(30. - 6. * open, 0.);
+            let (shift, size) = squash(t);
             p.rect_filled(
-                Rect::from_center_size(c, Vec2::new(38., 22.)),
-                11.,
-                if self.sound {
-                    tertiary()
-                } else {
-                    with_alpha(secondary(), 55)
-                },
+                Rect::from_center_size(c, Vec2::new(44., 24.)),
+                12.,
+                with_alpha(secondary(), 55).lerp_to_gamma(tertiary(), t),
             );
             p.rect_filled(
-                Rect::from_center_size(
-                    c + Vec2::new(16. * t - 8., 0.),
-                    Vec2::new(16. + 24. * t * (1. - t), 16. - 10. * t * (1. - t)),
-                ),
-                8.,
-                if self.sound { primary() } else { secondary() },
+                Rect::from_center_size(c + Vec2::new(shift, 0.), size),
+                12.,
+                secondary().lerp_to_gamma(primary(), t),
             );
             if !compact {
                 label_ink.text(
@@ -248,6 +252,8 @@ impl App {
                     muted(),
                 );
             }
+            ui.add_space(if compact { 23. } else { 6. });
+            self.theme_control(ui, open);
         });
         tab
     }
@@ -320,6 +326,25 @@ mod tests {
             assert!((900..3000).contains(&peak));
             assert!(data.len() < 19200);
             assert_eq!(&data[data.len() - 2..], &[0, 0]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+    #[test]
+    fn audio_knob_stretches_then_lands_round() {
+        let (left, start) = squash(0.);
+        let (middle, stretch) = squash(0.5);
+        let (right, end) = squash(1.);
+        assert!(left < middle && middle < right);
+        assert_eq!(start, end);
+        assert_eq!(end.x, end.y);
+        assert!(stretch.x > start.x && stretch.y < start.y);
+        for i in 0..=100 {
+            let (x, size) = squash(i as f32 / 100.);
+            assert!(x.abs() + size.x / 2. <= 22. && size.y <= 24.);
         }
     }
 }
