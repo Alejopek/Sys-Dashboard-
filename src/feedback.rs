@@ -114,63 +114,82 @@ impl Indicator {
     }
 }
 
+fn links(
+    ui: &mut egui::Ui,
+    open: f32,
+    selected: &mut Page,
+    indicator: &mut Indicator,
+    label_ink: &egui::Painter,
+) -> liquid::Tab {
+    let compact = open < 0.48;
+    let p = ui.painter().clone();
+    let rows = [
+        (Page::General, Icon::Dashboard, "General"),
+        (Page::Cpu, Icon::Cpu, "CPU"),
+        (Page::Memory, Icon::Memory, "Memoria"),
+        (Page::Network, Icon::Network, "Red"),
+        (Page::Processes, Icon::Processes, "Procesos"),
+    ]
+    .map(|(page, kind, label)| {
+        if page == Page::Processes {
+            ui.add_space(10.);
+        }
+        let (r, resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), egui::Sense::click());
+        if resp.clicked() {
+            *selected = page;
+        }
+        (page, kind, label, r, resp)
+    });
+    // Resolve the destination once, after all hit tests, in either direction.
+    let mut target = rows[0].3.center().y;
+    for (page, kind, label, r, resp) in rows {
+        let active = page == *selected;
+        let hover = ui
+            .ctx()
+            .animate_bool_with_time(resp.id, resp.hovered(), 0.14);
+        if active {
+            target = r.center().y;
+        } else if hover > 0. {
+            p.rect_filled(
+                r.shrink(2.),
+                23.,
+                with_alpha(secondary(), (19. * hover) as u8),
+            );
+        }
+        let color = if active { tertiary() } else { muted() };
+        let center = r.left_center() + Vec2::new(30. - 4. * open + hover * 2., 0.);
+        paint_icon(
+            ui,
+            kind,
+            color,
+            Rect::from_center_size(center, Vec2::splat(21. + hover * 2.)),
+        );
+        if !compact {
+            label_ink.text(
+                r.left_center() + Vec2::new(49. + hover * 2., 0.),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(15.),
+                color,
+            );
+        }
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+        if compact {
+            resp.on_hover_text(label);
+        }
+    }
+    indicator.position(ui, target)
+}
+
 impl App {
     pub fn navigation(&mut self, ui: &mut egui::Ui, open: f32) -> liquid::Tab {
         let compact = open < 0.48;
         let mut label_ink = ui.painter().clone();
         label_ink.multiply_opacity(((open - 0.48) / 0.45).clamp(0., 1.));
         let p = ui.painter().clone();
-        let mut tab = None;
-        for (page, kind, label) in [
-            (Page::General, Icon::Dashboard, "General"),
-            (Page::Cpu, Icon::Cpu, "CPU"),
-            (Page::Memory, Icon::Memory, "Memoria"),
-            (Page::Network, Icon::Network, "Red"),
-            (Page::Processes, Icon::Processes, "Procesos"),
-        ] {
-            if page == Page::Processes {
-                ui.add_space(10.);
-            }
-            let (r, resp) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), egui::Sense::click());
-            let active = page == self.page;
-            let hover = ui
-                .ctx()
-                .animate_bool_with_time(resp.id, resp.hovered(), 0.14);
-            if active {
-                tab = Some(self.indicator.position(ui, r.center().y));
-            } else if hover > 0. {
-                p.rect_filled(
-                    r.shrink(2.),
-                    23.,
-                    with_alpha(secondary(), (19. * hover) as u8),
-                );
-            }
-            let color = if active { tertiary() } else { muted() };
-            let center = r.left_center() + Vec2::new(30. - 4. * open + hover * 2., 0.);
-            paint_icon(
-                ui,
-                kind,
-                color,
-                Rect::from_center_size(center, Vec2::splat(21. + hover * 2.)),
-            );
-            if !compact {
-                label_ink.text(
-                    r.left_center() + Vec2::new(49. + hover * 2., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    egui::FontId::proportional(15.),
-                    color,
-                );
-            }
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
-                self.page = page;
-            }
-            if compact {
-                resp.on_hover_text(label);
-            }
-        }
+        let tab = links(ui, open, &mut self.page, &mut self.indicator, &label_ink);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             let (r, resp) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.), egui::Sense::click());
@@ -230,13 +249,59 @@ impl App {
                 );
             }
         });
-        tab.expect("cada página tiene un destino de navegación")
+        tab
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_navigation_in_both_directions() {
+        let pages = [
+            Page::General,
+            Page::Cpu,
+            Page::Memory,
+            Page::Network,
+            Page::Processes,
+        ];
+        for open in [0., 1.] {
+            let ctx = egui::Context::default();
+            let mut page = Page::General;
+            let mut indicator = Indicator::default();
+            for i in [4, 0, 3, 1, 2, 1, 0, 4, 2, 3, 0]
+                .into_iter()
+                .cycle()
+                .take(110)
+            {
+                let pos = Pos2::new(27., 25. + 53. * i as f32 + if i == 4 { 10. } else { 0. });
+                for pressed in [None, Some(true), Some(false)] {
+                    let mut events = vec![egui::Event::PointerMoved(pos)];
+                    if let Some(pressed) = pressed {
+                        events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        });
+                    }
+                    let _ = ctx.run_ui(
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            ui.set_width(60. + 140. * open);
+                            let ink = ui.painter().clone();
+                            let tab = links(ui, open, &mut page, &mut indicator, &ink);
+                            assert!(tab.center.is_finite());
+                        },
+                    );
+                }
+                assert!(page == pages[i], "destination {i}");
+            }
+        }
+    }
     #[test]
     fn spring_settles() {
         assert_eq!(spring(0.), 0.);

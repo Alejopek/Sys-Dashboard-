@@ -219,6 +219,7 @@ struct Sample {
 }
 struct App {
     indicator: feedback::Indicator,
+    sidebar_motion: liquid::SidebarMotion,
     sound: bool,
     core_history: Vec<VecDeque<f32>>,
     latency_history: VecDeque<f32>,
@@ -357,6 +358,7 @@ impl App {
             entered: None,
             sound,
             indicator: Default::default(),
+            sidebar_motion: Default::default(),
             core_history: vec![],
             latency_history: VecDeque::new(),
             jitter_history: VecDeque::new(),
@@ -813,13 +815,15 @@ impl eframe::App for App {
         ui.painter()
             .rect_filled(viewport, 0., with_alpha(primary(), 130));
         let collapsed = self.sidebar_collapsed.unwrap_or(viewport.width() < 960.);
-        let openness = ctx.animate_bool_with_time_and_easing(
-            egui::Id::unique("sidebar-open"),
-            !collapsed,
-            0.34,
-            egui::emath::easing::cubic_in_out,
-        );
-        let sidebar_width = 80. + (viewport.width() - 680.).clamp(100., 140.) * openness;
+        let (position, velocity) = self
+            .sidebar_motion
+            .advance(ctx.input(|i| i.time), collapsed);
+        if velocity != 0. || position != if collapsed { 0. } else { 1. } {
+            ctx.request_repaint();
+        }
+        let openness = position.clamp(0., 1.);
+        let travel = (viewport.width() - 680.).clamp(100., 140.);
+        let sidebar_width = 80. + (travel * position).clamp(-12., travel + 20.);
         let background = ui.painter().clone();
         let frame = background.add(egui::Shape::Noop);
         egui::Panel::left("sidebar")
@@ -833,7 +837,9 @@ impl eframe::App for App {
                     self.sidebar_collapsed = Some(next);
                     ui.ctx().request_repaint();
                 }
-                let tab = self.navigation(ui, openness);
+                let mut tab = self.navigation(ui, openness);
+                // The neck of the active tab widens while the rail is moving.
+                tab.stretch += (velocity.abs() * 1.45).min(14.);
                 background.set(frame, liquid::frame(viewport, sidebar_width, tab));
             });
         egui::CentralPanel::default()

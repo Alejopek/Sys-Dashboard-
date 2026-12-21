@@ -1,6 +1,37 @@
 use super::*;
 use std::f32::consts::FRAC_PI_2;
 
+// A damped spring preserves velocity when the user reverses midway.
+#[derive(Default)]
+pub struct SidebarMotion {
+    last: Option<f64>,
+    position: f32,
+    velocity: f32,
+}
+
+impl SidebarMotion {
+    pub fn advance(&mut self, now: f64, collapsed: bool) -> (f32, f32) {
+        let target = if collapsed { 0. } else { 1. };
+        let Some(last) = self.last.replace(now) else {
+            self.position = target;
+            return (target, 0.);
+        };
+        let dt = (now - last).clamp(0., 1.) as f32;
+        let offset = self.position - target;
+        let (sin, cos) = (16. * dt).sin_cos();
+        let decay = (-10. * dt).exp();
+        let b = (self.velocity + 10. * offset) / 16.;
+        let delta = decay * (offset * cos + b * sin);
+        self.position = target + delta;
+        self.velocity = 16. * decay * (b * cos - offset * sin) - 10. * delta;
+        if delta.abs() < 0.001 && self.velocity.abs() < 0.035 {
+            self.position = target;
+            self.velocity = 0.;
+        }
+        (self.position, self.velocity)
+    }
+}
+
 pub fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
     let icon =
         eframe::icon_data::from_png_bytes(include_bytes!("../assets/logo.png")).expect("logo PNG");
@@ -115,10 +146,13 @@ fn contours(r: Rect, width: f32, tab: Tab) -> Vec<(Pos2, Pos2)> {
     arc(x + radius, top + radius, radius, 3., 2., Some(r.left_top()));
     let bend = 17.;
     let h = 24. + tab.stretch;
-    let left = r.left() + 10. + tab.stretch * 0.9;
+    let left = r.left() + 10. + (tab.stretch * 0.7).min(12.);
+    // During a compositor resize the viewport can temporarily be smaller
+    // than the minimum requested by the app.
+    let travel = ((bottom - top) * 0.5 - radius - h - bend).max(0.);
     let y = tab
         .center
-        .clamp(top + radius + h + bend, bottom - radius - h - bend);
+        .clamp(r.center().y - travel, r.center().y + travel);
     arc(x - bend, y - h - bend, bend, 0., 1., None);
     arc(left + 24., y - h + 24., 24., 3., 2., None);
     arc(left + 24., y + h - 24., 24., 2., 1., None);
@@ -167,20 +201,9 @@ pub fn frame(r: Rect, width: f32, tab: Tab) -> egui::Shape {
         mesh.add_triangle(a, a + 1, b);
         mesh.add_triangle(b, a + 1, b + 1);
     }
-    let mut glow = egui::Mesh::default();
-    for (i, (pt, _)) in edges[ARC..5 * ARC].iter().enumerate() {
-        let strength = 1. - ((pt.y - tab.center).abs() - 24. - tab.stretch).max(0.) / 17.;
-        glow.colored_vertex(*pt, with_alpha(tertiary(), (strength * 49.) as u8));
-        glow.colored_vertex(
-            Pos2::new(r.left() + width + 18., pt.y),
-            Color32::TRANSPARENT,
-        );
-        if i > 0 {
-            let k = i as u32 * 2;
-            glow.add_triangle(k - 2, k - 1, k);
-            glow.add_triangle(k, k - 1, k + 1);
-        }
-    }
+    // Only shade the rounded cap. Fade to zero before the reverse arcs
+    // so no rectangular patch extends over the main content.
+    let glow = cap_gradient(&edges, r.left() + width - 17.);
     egui::Shape::Vec(vec![
         mesh.into(),
         glow.into(),
@@ -189,6 +212,20 @@ pub fn frame(r: Rect, width: f32, tab: Tab) -> egui::Shape {
             Stroke::new(1., with_alpha(tertiary(), 68)),
         ),
     ])
+}
+
+fn cap_gradient(edges: &[(Pos2, Pos2)], end: f32) -> egui::Mesh {
+    let mut glow = egui::Mesh::default();
+    for (i, (pt, _)) in edges[2 * ARC..4 * ARC].iter().enumerate() {
+        glow.colored_vertex(*pt, with_alpha(tertiary(), 49));
+        glow.colored_vertex(Pos2::new(end, pt.y), Color32::TRANSPARENT);
+        if i > 0 {
+            let k = i as u32 * 2;
+            glow.add_triangle(k - 2, k - 1, k);
+            glow.add_triangle(k, k - 1, k + 1);
+        }
+    }
+    glow
 }
 
 pub fn resource_selector(ui: &mut egui::Ui, memory: &mut bool) {
@@ -244,9 +281,9 @@ mod tests {
     #[test]
     fn frame_preserves_inverted_corners() {
         let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(760., 600.));
-        for width in [80., 140., 220.] {
+        for width in [68., 80., 140., 220., 240.] {
             for center in [90., 134., 355., 405.] {
-                for stretch in [0., 7., 13.3] {
+                for stretch in [0., 7., 13.3, 21.] {
                     let tab = Tab { center, stretch };
                     let path = contours(r, width, tab);
                     assert!(
@@ -258,11 +295,28 @@ mod tests {
                             .windows(2)
                             .all(|pair| pair[0].0.y <= pair[1].0.y + 0.001)
                     );
+                    let glow = cap_gradient(&path, width - 17.);
+                    assert!(glow.is_valid());
+                    assert!(glow.vertices.iter().all(|v| v.pos.x <= width - 17.));
                     assert!((path[ARC].0.x - width).abs() < 0.001);
                     assert!((path[5 * ARC - 1].0.x - width).abs() < 0.001);
                     assert!(path[3 * ARC].0.x < width - 40.);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn spring_overshoots_and_settles_in_both_directions() {
+        let mut motion = SidebarMotion::default();
+        assert_eq!(motion.advance(0., true), (0., 0.));
+        assert!(motion.advance(0.20, false).0 > 1.08);
+        assert_eq!(motion.advance(1., false), (1., 0.));
+        assert!(motion.advance(1.2, true).0 < -0.08);
+        assert_eq!(motion.advance(2., true), (0., 0.));
+        for i in 1..200 {
+            let (x, v) = motion.advance(2. + i as f64 / 60., (i / 8) % 2 == 0);
+            assert!(x.is_finite() && v.is_finite());
         }
     }
 
