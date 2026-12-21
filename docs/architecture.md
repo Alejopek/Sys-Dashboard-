@@ -1,0 +1,248 @@
+# Architecture
+
+This document describes the current implementation of **SysDash** (`sys-dashboard` `1.2.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
+
+## System Overview
+
+`sys-dashboard` is a single-binary native Linux desktop application built on `eframe`/`egui` `0.37`, `wgpu` `30` (Vulkan only, with OpenGL/`glow` fallback), `sysinfo` `0.40`, `rusqlite` `0.38` (bundled SQLite), `chrono` `0.4` (`clock` feature only), and `dirs` `6`.
+
+```mermaid
+flowchart LR
+    Main["src/main.rs (Viewport & GPU)"] --> Shell["shell.rs (Frame loop & routing)"]
+    Shell --> Sampling["sampling.rs (Tick & history buffers)"]
+    Sampling --> Sensors["sensors.rs (/proc & /sys)"]
+    Shell --> Probe["network_probe.rs (Background thread)"]
+    Sampling --> Probe
+    Sampling --> DB["database.rs (SQLite)"]
+    Shell --> Pages["dashboard.rs, views/, processes.rs"]
+    Shell --> Overlays["drawer.rs, settings.rs"]
+    Shell --> Visuals["liquid.rs, theme.rs, palette.rs, feedback.rs"]
+    Settings["settings/preferences.rs & timeline.rs"] -. "thread_local!" .-> Pages
+    Visuals -. "thread_local! ACTIVE_PALETTE" .-> Pages
+```
+
+### Module Map
+
+| File | Responsibility |
+| --- | --- |
+| `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
+| `src/app.rs` | `tr` / `trf!` localization helpers, `Page`, `ProcessSort`, `ProcessRow`, `GpuSample`, `Sample`, `App` struct, font/sysinfo/DB initialization |
+| `src/app/shell.rs` | `eframe::App` impl (`raw_input_hook`, `clear_color`, `ui`), palette mtime polling, pause/focus handling, sampling schedule, page-scoped refreshes, sidebar & central panel layout |
+| `src/app/sampling.rs` | `App::refresh()` and `App::refresh_gpu()`, history ring-buffer caps, PID-reuse-safe process history pruning, 60 s SQLite persistence |
+| `src/app/sensors.rs` | Direct Linux readers: `/proc/<pid>/stat` thread count, `/proc/meminfo` lookup, `/sys/class/power_supply` battery, `/sys/class/drm` GPU clock, process display name fallback |
+| `src/app/network_probe.rs` | Detached worker thread polling `ping` and `ip` every 5 s over a bounded `sync_channel(1)` |
+| `src/app/database.rs` | SQLite path resolution, legacy config-dir copy migration, schema creation, `stats` and `settings` queries (in-memory under `#[cfg(test)]` or open failure) |
+| `src/app/dashboard.rs` | Overview page: 4 summary cards (CPU, Memory, Download, Battery or Process count), live CPU chart, SQLite history chart, Top 5 processes |
+| `src/app/views.rs` | Shared `stat()`, responsive `grid()`, and `tile()` helpers for hardware pages |
+| `src/app/views/cpu.rs` | CPU & GPU page: load average, max CPU/GPU temperatures, per-core sparkline tiles, CPU activity chart, GPU usage or clock-frequency chart |
+| `src/app/views/memory.rs` | Memory & disks page: RAM/free/cache/swap cards, dynamically bounded RAM/swap charts (`memory_bounds`), writable disk radial gauges, collapsible read-only mounts |
+| `src/app/views/network.rs` | Network page: download/upload/ping/jitter cards, scaled traffic charts, IPv4 interface cards with click-to-copy IP |
+| `src/app/processes.rs` | Process table: search filter, 7 sort modes, virtualized viewport row rendering, `ProcessScale` heat normalization |
+| `src/app/drawer.rs` | Right-edge process detail drawer: staged opacity reveal, chips, executable/command, disk I/O, per-process history chart, guarded kill action |
+| `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, `Ctrl + ,` / `Ctrl + P` shortcuts, modal ink-open/shard-burst animations, transactional save on diff |
+| `src/app/settings/preferences.rs` | `Preferences` struct, defaults, `load()` validation, transactional `save()`, thread-local `PREFS`/`PAUSED`, `temperature()` formatter |
+| `src/app/settings/controls.rs` | Custom painted controls (`control`, `button`, `tile`, `switch`, `ram_slider`, `slot`, `gear`) with `WidgetInfo` and focus outlines |
+| `src/app/settings/sections.rs` | Contents for Monitor, Appearance, Processes, and General tabs |
+| `src/app/settings/timeline.rs` | Thread-local `TIMES` queue converting real sample `Instant`s into x-axis fractions and elapsed chart spans |
+| `src/app/charts.rs` | Shared `draw_chart` / `draw_chart_with_height` renderer (`Percent`, `Bytes`, `Memory { floor }`, `Frequency`), grid ticks, hover crosshair/tooltip |
+| `src/app/clock.rs` | Rolling-digit clock (12/24 h) and localized date card |
+| `src/app/widgets.rs` | `panel_icon`, `paint_glass_surface`, `reveal`, gradient `area`, and `summary_cards` |
+| `src/app/icons.rs` | Procedural vector icons (`enum Icon`, `icon`, `paint_icon`) |
+| `src/app/format.rs` | `bytes`, `compact_bytes`, `format_duration`, `average`, `speed` |
+| `src/app/palette.rs` | `Palette`, `ACTIVE_PALETTE` thread-local, Caelestia scheme parser, luminance-aware accents, 5-stop `heat()` ramp, `apply_egui_palette` |
+| `src/app/theme.rs` | `Palette::for_mode(light)`, sidebar dark/light toggle, `Ink` `egui::Plugin` performing non-overlapping radial theme reveal |
+| `src/app/liquid.rs` | `SidebarMotion` analytical damped spring, embedded logo loader, `compact_window`, continuous sidebar/content contour mesh, `resource_selector`, drawer contour mesh |
+| `src/app/feedback.rs` | Procedural PCM `Cue` playback via `pw-play`/`paplay`, `spring()`, `age()`, `Indicator`, sidebar `navigation()` and sound toggle |
+
+## Startup & Frame Lifecycle
+
+### Startup (`src/main.rs`, `App::new`)
+
+1. Builds `NativeOptions` with `app_id = "sys-dashboard"`, window title `"Sys Dashboard"`, transparency enabled, initial inner size `1100×820`, minimum inner size `760×600`, and embedded icon `assets/hicolor/256x256/apps/sys-dashboard.png`.
+2. In `WgpuSetup::CreateNew`, sets `power_preference` to `wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower)`.
+3. Uses `eframe::Renderer::Glow` if `SYSDASH_OPENGL` is set to any value in the environment; otherwise uses Vulkan (`wgpu`).
+4. Because `winit` allows only one event loop per process, if `run_native` returns `Err(eframe::Error::Wgpu(_))` and `SYSDASH_OPENGL` was not set, `main()` replaces the current process once via `CommandExt::exec` with `SYSDASH_OPENGL=1`, forwarding CLI arguments.
+5. `App::new(&cc.egui_ctx)`:
+   - Embeds `Roboto-Regular.ttf` and `Roboto-Bold.ttf` into `FontFamily::Proportional`, scales Dark theme `text_styles` by `1.12` (capped at `22.`), and disables scroll fade (`scroll.fade.strength = 0.`).
+   - Resolves the Caelestia scheme path and modification timestamp, and parses it if present.
+   - Registers the `theme::Ink` plugin on `egui::Context`.
+   - Initializes `sysinfo::{System, Networks, Disks, Gpus, Components, Users}` (calling `new_with_refreshed_list()` for networks, disks, and users, with empty fallback for disks/users).
+   - Opens SQLite (`database::open()`), loads `light`, `sound`, up to 100 `stats` rows, and `Preferences`, then activates thread-local preferences and palette and applies `egui::Visuals`.
+   - Spawns `network_probe::Probe::start()` and performs one initial `network_probe::interface_addresses()` read.
+   - Loads `assets/logo.png` as a linear texture handle and sets the initial page to `settings::pages()[prefs.start].0`.
+   - Sets `last_tick = Instant::now() - Duration::from_secs(2)` with empty `sample_times`, ensuring the first frame collects an immediate sample.
+
+### Per-Frame Loop (`src/app/shell.rs`)
+
+1. `raw_input_hook` clamps `max_texture_side` to at most `2048`.
+2. `clear_color` returns `[0., 0., 0., 0.]` so compositor transparency works behind the viewport fill.
+3. If `theme_pending` is set, installs the resolved palette and reapplies `egui::Visuals` before rendering.
+4. Every `500 ms`, checks `metadata.modified()` on the Caelestia scheme path; if changed, re-parses it and reapplies immediately before rendering when `!prefs.builtin`.
+5. Consumes `Ctrl + ,` (toggle Settings modal) and `Ctrl + P` (toggle session `paused`).
+6. Computes `suspended = paused || (prefs.auto_pause && (!focused || minimized))`, updates `settings::activate(prefs, suspended)`, and calls `probe.set_enabled(!suspended)`.
+7. Runs `self.refresh()` when `sample_times.is_empty()` or `(!suspended && last_tick.elapsed() >= interval)`. Keeps up to `120` sample `Instant`s and mirrors them into `settings::timeline`.
+8. Requests repaint after `1 s` when suspended, or `interval.saturating_sub(last_tick.elapsed())` when active.
+9. Renders sidebar (`liquid::frame` continuous contour + `SidebarMotion`), central scrollable page (with scrollbars hidden), page-scoped hardware refreshes, right-edge process drawer, Settings modal, and transition audio cues (`Cue::Navigate`, `Cue::Open`, `Cue::Close`).
+
+## Data Flow & Metrics
+
+| Metric | Source & Refresh Cadence | In-Memory Buffer | Display / Units / Fallback |
+| --- | --- | --- | --- |
+| Global CPU % | `System::refresh_cpu_all()` per tick | `cpu_history` (60), `cpu_history_detail` (120) | `0..=100%` |
+| Per-core CPU % & freq | `System::cpus()` per tick | `core_history[i]` (48; UI renders latest 32) | `%` and `GHz` (`N/A` if freq is 0) |
+| Load average | `System::load_average()` per tick | Current only | 1m / 5m / 15m (`N/A` on error) |
+| Physical cores | `System::physical_core_count()` once at startup | Scalar (`0` on failure) | Shown in CPU page subtitle |
+| CPU / GPU temperature | `Components::refresh(true)` on CPU page only | Current only | Max of case-insensitive label matches (`cpu`, `package id`, `tctl`, `tdie`, `coretemp` / `gpu`, `amdgpu`); °C or °F |
+| GPU usage & VRAM | `Gpus::refresh(true)` on CPU page only | `gpu_history` (120), cleared on entering CPU page | First GPU with `usage()` |
+| GPU clock fallback | `sensors::gpu_clock()` (`/sys/class/drm/card<N>/{gt/gt0/rps_cur_freq_mhz,gt_cur_freq_mhz}`) | `gpu_frequency` (120), cleared when any GPU reports usage or on entering CPU page | `MHz`, rounded y-axis ceiling in 200 MHz steps |
+| RAM, Swap, Cache | `System::refresh_memory()` + `/proc/meminfo` `"Cached"` (KiB × 1024) per tick | `memory_history` `(ram_gb, swap_gb)` (120) | `memory_bounds()` pads by 15% (min `0.0625` GB), snaps to `1/16` GB ticks, clamps to `[0, capacity]` |
+| Disks | `Disks::refresh(true)` on Memory page only | Direct from `self.disks` | Partitioned by `is_read_only()`: writable radial gauge tiles, read-only collapsible list |
+| Network throughput | `Networks::refresh(true)` per tick, summed across all interfaces ÷ `elapsed.max(0.01)` | `download_history`, `upload_history` (120) | `B/s`, `KB/s`, `MB/s` (1024-based) or `b/s`, `kb/s`, `Mb/s` (1000-based when `prefs.bits`) |
+| Ping & jitter | Background `ping -n -c 2 -W 1 1.1.1.1` every 5 s | `latency_history`, `jitter_history` (30) | Parses `min/avg/max` fields 1 (avg) and 3 (mdev/jitter); clears history if a reading is `None` |
+| IPv4 interfaces | Background `ip -o -4 addr show scope global` every 5 s (plus once at startup) | `interfaces: Vec<String>` | Prefixed `VPN` for `tailscale*`, `tun*`, `wg*`, `vpn*`; otherwise `Local`. Click copies IP without CIDR suffix |
+| Battery | `sensors::battery_info()` (`/sys/class/power_supply/*`, first `type == "Battery"`) per tick | `(Option<u8>, bool)` | Shows `%` and charging/full/in-use state; falls back to Process count card if absent |
+| Processes | `refresh_processes_specifics(All, true, ...)` per tick (`UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`, `.without_tasks()`) | `process_rows`, `process_history` `(cpu%, ram%)` (120 per identity) | Threads excluded (`thread_kind().is_none()`); CPU normalized by logical core count |
+| Process thread count | `sensors::thread_count(pid)` reading `/proc/<pid>/stat` (18th whitespace token after last `)`, field 20) | Lazy `OnceCell<usize>` per `ProcessRow` | Read only for visible rows, open drawer, or explicit `Threads` sort; defaults to `1` on read error |
+| Long-term history | Saved to SQLite `stats` every `60 s` while not suspended | `history` (latest 100 rows) | Plotted as `(CPU, RAM%)` with fixed 60 s spacing |
+| SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Monitor settings tab shows CPU% and MiB |
+
+### Process Heat Scaling (`ProcessScale`)
+
+- CPU bars reach full red at **`3%` of total system CPU capacity** (hardcoded `cpu: 3.`).
+- RAM bars reach full red at `prefs.ram_limit`% of total system RAM (`1..=50`). When `ram_limit == 0` (**Auto**), the ceiling is the maximum memory usage among the rows passed to `ProcessScale` (top 5 on Overview, filtered rows on Processes, all processes in the drawer).
+
+## Core Invariants
+
+1. **Process identity is `(pid, start_time)`.** Never key selection, confirmation, or history by bare PID. `sampling.rs` prunes `process_history` to active `(pid, start_time)` pairs every tick, and `drawer.rs` re-refreshes the target PID and verifies `p.start_time() == row.started` before calling `process.kill()`.
+2. **UI thread stays non-blocking for periodic probes and audio.** `network_probe::Probe` uses a detached thread, `mpsc::sync_channel(1)`, and `Arc::downgrade(&enabled)` so it stops automatically when `App` drops. `feedback::play` spawns a short-lived thread per cue to synthesize 48 kHz mono `s16le` PCM and pipe it to `pw-play` or `paplay`.
+3. **Thread-local UI state is refreshed before drawing.** `palette::ACTIVE_PALETTE`, `settings::preferences::{PREFS, PAUSED}`, and `settings::timeline::TIMES` are `thread_local!` cells. `shell.rs` calls `settings::activate(self.prefs, self.suspended)` every frame and `settings::record_times(&self.sample_times)` on each sample. Unit tests exercising non-default preferences must call `activate(...)` on their thread.
+4. **Pause suspends collection and destructive actions.** While `suspended` is true, system/GPU/disk/sensor refreshes stop, `probe.set_enabled(false)` pauses background probes, and the process kill button is disabled. The clock still reads wall time but skips its `0.24 s` digit-roll animation (same when unfocused, reduced motion, or a modal is open).
+5. **Privacy and termination safeguards.** When `prefs.private` is enabled, `sampling.rs` omits `.with_cmd(...)`, `settings.rs` clears `process_filter`, existing `row.command` strings, and resets `ProcessSort::Arguments` to `ProcessSort::Cpu`, the Command sort pill is hidden, and the drawer displays "Hidden for privacy". Process termination is disabled when `prefs.readonly` or `suspended`, and defaults to a two-click confirmation within `4 s` tied to `(pid, start_time)`.
+6. **Non-overlapping radial theme reveal (`theme::Ink`).** `set_light` defers palette mutation via `theme_pending` instead of changing colors mid-frame. `Ink` snapshots `out.shapes`, re-lays out text galleys from `galley.job` in `on_end_pass` (avoiding stale font-atlas UVs), and splits previous/current shapes along a `3 px` horizontal grid into disjoint inside/outside regions so translucent glass never double-composites. Any viewport resize cancels the active reveal.
+7. **Continuous elastic geometry and damped spring stability.** `SidebarMotion` is an analytical damped spring (`ω = 16`, decay `10`, `dt` clamped to `<= 1.0 s`) that preserves velocity on mid-flight reversal and snaps at `|delta| < 0.001 && |velocity| < 0.035`. `liquid::frame` clamps the active-tab center inside the rail so inner seam coordinates remain monotonic even if a compositor shrinks the window below `760×600`.
+8. **Real-time chart spacing.** When `sample_interval_seconds == 1` (live charts), `settings::timeline::{time_fraction, span}` compute positions from real recorded `Instant`s so changing between `3 s`, `1 s`, and `0.5 s` keeps horizontal spacing proportional to elapsed time. SQLite history charts (`sample_interval_seconds == 60`) use uniform spacing.
+9. **Virtualized process table.** `processes_page` calculates visible `[start..end]` indices from `ui.clip_rect()` and fixed row `stride`, adding spacer gaps above/below so offscreen rows allocate no widgets and trigger no `/proc/<pid>/stat` thread reads (unless sorting by `Threads`).
+10. **Bounded time-series buffers and fault-tolerant DB.** All in-memory history vectors are capped (`30`/`48`/`60`/`100`/`120`). `database::open()` never panics on disk failure (falls back to in-memory SQLite), and `Preferences::load()` ignores invalid/out-of-range values per field.
+
+## UI & Visual Design
+
+### Palette & Theme
+
+- A `Palette` defines three base colors: `primary` (surface), `secondary` (foreground ink), and `tertiary` (accent).
+- Brightness heuristic `3 * R + 6 * G + B > 1280` selects dark vs. light accent variants for `teal()`, `blue()`, `purple()`, `amber()`, and the 5-stop `heat(level)` ramp.
+- **Caelestia integration** (`palette.rs`): checks `<config_dir>/hypr/scheme/current.lua` if `<config_dir>/hypr/hyprland.lua` exists, otherwise `current.conf` (via `dirs::config_dir()`). Parses `key = value` lines (stripping leading `$`, quotes, `#`, and trailing commas) for 6-digit hex `surface`, `onSurface`, and `primary`.
+- **Built-in fallback**: `primary #1d2021`, `secondary #b0a27b`, `tertiary #76adbc`.
+- **Light/dark synthesis**: `Palette::for_mode(light)` returns the scheme verbatim if brightness already matches, or mixes `tertiary` into white (`255`) / near-black (`11`) base surfaces with ink `25` / `245` while preserving the theme's accent.
+- **Glass surfaces**: viewport fill alpha is `130` (dark), `208` (light), or `255` (`prefs.opaque`). Cards use `glass()` (alpha `174`), inputs/popups `glass_strong()` (alpha `222`), and borders `glass_border()` (`secondary` alpha `47`).
+
+### Responsive Breakpoints
+
+| Condition | Behavior |
+| --- | --- |
+| Window minimum / initial | `760×600` minimum, `1100×820` initial |
+| `viewport.width < 960` or `height < 570` | `liquid::compact_window` auto-collapses sidebar and disables manual expand |
+| `content_rect.height < 555` | Compact sidebar row height (`39` vs `50`), tighter header spacing |
+| `available_width < 740` | Summary cards switch from 4 columns to 2×2 |
+| `available_width < 690` | Overview CPU and History charts stack vertically |
+| `available_width < 720` / `< 790` | Process filter input spans full width / uses shorter placeholder text when not narrow |
+| Clock `available_width` | Full date+time card `>= 320`, rolling time only `158..320`, hidden `< 158` |
+| Process drawer width | `(viewport.width * 0.36).clamp(410., 520.).min(viewport.width - 36.)` |
+| Settings modal size | `(content.width - 32.).clamp(700., 824.) × 550.` (clipped to `content.size() - 16.` with scrollbars when smaller) |
+| Live chart height | `(content.height - 772.).clamp(180., 340.)` |
+
+### Motion, Sound & Accessibility
+
+- Animations: `SidebarMotion` (sidebar & drawer), `feedback::spring` (page entry & cards), `feedback::squash` (toggle knobs), `resource_selector` stretch pill, Settings `ink` open (`0.67 s`) and 74-shard `burst` close (`0.52 s`; instant if `reduce` or opened `< 0.43 s`), and `theme::Ink` radial reveal (`0.57 s`). Page/panel transitions, springs, toggles, and theme reveals check `prefs.reduce` (some micro-hover fades still animate).
+- Audio cues (`feedback.rs`): `Cue::Navigate`, `Cue::Open`, `Cue::Close`, and `Cue::Enable` (sound toggle and click-to-copy IP), played when `self.sound` is enabled.
+- Accessibility: custom controls in `settings/controls.rs` expose `egui::WidgetInfo` roles/labels/states and draw visible focus outlines.
+
+## Settings & Persistence
+
+### SQLite Location & Migration
+
+- Runtime path: `dirs::data_local_dir()/sys-dashboard/database.sqlite` (typically `~/.local/share/sys-dashboard/database.sqlite`; falls back to `std::env::temp_dir()` if `data_local_dir()` is `None`).
+- Legacy migration: if the target file does not exist, copies the first existing file from `<config_dir>/dashboard/database.sqlite` or `<config_dir>/Sys Dashboard/database.sqlite`.
+- Test / error fallback: `#[cfg(test)]` always uses in-memory SQLite; runtime open errors also fall back to in-memory SQLite.
+
+### Schema
+
+```sql
+CREATE TABLE IF NOT EXISTS stats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cpu REAL,
+    ram REAL,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+```
+
+### Persisted Keys (`settings` table)
+
+All values are stored as integers (`0`/`1` for booleans):
+
+| Key | Field | Default | Valid Range |
+| --- | --- | --- | --- |
+| `english` | `prefs.english` | `false` (Spanish) | `0..=1` |
+| `builtin` | `prefs.builtin` | `false` (follow Caelestia) | `0..=1` |
+| `opaque` | `prefs.opaque` | `false` | `0..=1` |
+| `auto_pause` | `prefs.auto_pause` | `false` | `0..=1` |
+| `reduce_motion` | `prefs.reduce` | `false` | `0..=1` |
+| `compact` | `prefs.compact` | `false` | `0..=1` |
+| `private` | `prefs.private` | `false` | `0..=1` |
+| `confirm` | `prefs.confirm` | `true` | `0..=1` |
+| `readonly` | `prefs.readonly` | `false` | `0..=1` |
+| `twelve` | `prefs.twelve` | `false` | `0..=1` |
+| `bits` | `prefs.bits` | `false` | `0..=1` |
+| `fahrenheit` | `prefs.fahrenheit` | `false` | `0..=1` |
+| `start` | `prefs.start` | `0` (`Overview`) | `0..pages().len()` |
+| `rate` | `prefs.rate` | `1` (`1000 ms`) | `0`=`3000 ms`, `1`=`1000 ms`, `2`=`500 ms` |
+| `ram_limit` | `prefs.ram_limit` | `0` (`Auto`) | `0..=50` |
+| `sound` | `app.sound` | `true` | `0..=1` |
+| `light` | `app.light` | `false` | `0..=1` |
+
+### Save & Reset Behavior
+
+- Changing anything inside the Settings modal commits all `Preferences` keys plus `sound` in a single SQLite transaction when `(self.prefs, self.sound)` differs from the pre-frame snapshot.
+- Sidebar toggles for `light` and `sound` write immediately via `database::save_flag`.
+- **Reset** (confirmed in modal footer) restores `Preferences::default()`, `sound = true`, `paused = false`, and `light = false` (via `set_light`). It **preserves** the `stats` history table.
+- **Session-only (not persisted)**: `paused` (`Ctrl + P`), `sidebar_collapsed`, `memory_view` (Overview top-5 CPU/RAM switch), `process_sort`, `process_descending`, `process_filter`, `selected_process`, `process_drawer_open`, and current `page`.
+
+## Extension Recipes
+
+### 1. Add a Persisted Setting
+
+1. In `src/app/settings/preferences.rs`, add the field to `Preferences` and `Default`, and register it in `Preferences::flags()` (updating the array length `[(&'static str, &mut bool); N]`). For integer settings, validate and write it explicitly in `load()` and `save()`.
+2. In `src/app/settings/sections.rs`, render it inside the appropriate tab using `switch(...)`, `tile(...)`, or `slot(...)` with `tr(...)` / `trf!(...)`.
+3. Read it anywhere on the UI thread via `settings::current().your_field`. Saving is handled automatically by `show_settings`.
+4. Extend `preferences_round_trip_and_ignore_invalid_values` in `src/app/settings/preferences.rs` if you added range validation.
+
+### 2. Add a Navigation Page
+
+1. Add a variant to `enum Page` in `src/app.rs`.
+2. Add `(Page::YourPage, Icon::..., tr("...", "..."))` to `settings::pages()` in `src/app/settings.rs` and update the fixed array length `[_; 5]` → `[_; 6]`.
+3. Update the `slot(..., i, 5)` column count and color array in `general_options` (`src/app/settings/sections.rs`) so the startup-view selector includes it.
+4. Create `src/app/views/<name>.rs`, declare `mod <name>;` in `src/app/views.rs`, and dispatch `Page::YourPage => self.<name>_page(ui)` inside `render_page` in `src/app/shell.rs`.
+5. If the page needs an expensive `sysinfo` refresh (`components`, `gpus`, `disks`), trigger it in `shell.rs` inside `if !self.suspended && (entering || due)`.
+6. Update the navigation test in `src/app/feedback.rs` (and click coordinates in `src/app/settings.rs` if the startup-view layout shifts).
+
+### 3. Add a Linux Metric or Background Probe
+
+1. Put raw `/proc` or `/sys` parsing in `src/app/sensors.rs` returning `Option<T>` or a safe default so missing hardware never panics.
+2. Add the field and bounded `VecDeque` history (e.g., cap at `120`) to `App` in `src/app.rs`.
+3. Update it in `App::refresh()` (`src/app/sampling.rs`), or only while its page is active in `src/app/shell.rs`.
+4. Render using `stat(...)`, `panel_icon(...)`, and `draw_chart(...)` with formatters from `format.rs` or `settings::temperature`.
+5. If collection can block (subprocess, DNS, network I/O), follow `src/app/network_probe.rs`: spawn a detached thread holding `Weak<AtomicBool>` and send readings over `mpsc::sync_channel(1)`.
+
+## Architectural Limitations
+
+- **Linux-specific collectors**: `sensors.rs` reads `/proc` and `/sys` directly, and `network_probe.rs` / `feedback.rs` invoke `ip`, `ping`, `pw-play`, and `paplay` with no cross-platform abstraction.
+- **Synchronous initial interface lookup**: `App::new` calls `network_probe::interface_addresses()` once on the UI thread before the periodic worker takes over.
+- **Hardcoded ping target**: `ping_stats()` probes `1.1.1.1` (2 ICMP packets, 1 s timeout every 5 s). Offline or ICMP-filtered environments display `N/A` and clear latency/jitter history.
+- **Unbounded `stats` table on disk**: A row is appended every 60 s while running and not suspended. Only the startup `SELECT ... ORDER BY timestamp DESC LIMIT 100` query bounds in-memory history.
+- **Temperature label heuristics**: CPU/GPU temperatures match lowercase substrings against `sysinfo` sensor labels; exotic driver labels may report `N/A`.
+- **Single-shot OpenGL fallback**: `main.rs` can replace the process once on `eframe::Error::Wgpu(_)`, but does not retry again if OpenGL/`glow` also fails.
+- **Static `OnlyIfNotSet` process metadata**: `exe`, `user`, and `cmd` are fetched once per PID; post-exec changes are not re-read.
+- **Coordinate-coupled UI tests**: `settings::tests::minimum_window_supports_clicks_on_all_sections`, `feedback::tests::repeated_navigation_in_both_directions`, and `liquid::tests::logo_expands_and_only_the_extended_button_collapses` send hardcoded pointer positions; layout adjustments require updating those test coordinates.
