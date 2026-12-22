@@ -58,11 +58,6 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.theme_pending {
-            install_palette(self.active_scheme().for_mode(self.light));
-            apply_egui_palette(&ctx);
-            self.theme_pending = false;
-        }
         let drawer_before = self.process_drawer_open;
         if self.last_palette_check.elapsed() >= Duration::from_millis(500) {
             self.last_palette_check = Instant::now();
@@ -73,15 +68,22 @@ impl eframe::App for App {
                 if modified != self.palette_modified {
                     self.scheme = modified.and_then(|_| parse_system_palette(path));
                     self.palette_modified = modified;
-                    if !self.prefs.builtin {
-                        install_palette(self.active_scheme().for_mode(self.light));
-                        apply_egui_palette(&ctx);
+                    if self.prefs.palette == 0 {
+                        self.theme_pending = true;
                         ctx.request_repaint();
                     }
                 }
             }
         }
 
+        if self.theme_pending {
+            install_palette(
+                self.scheme_for(self.prefs.palette, self.light),
+                self.prefs.palette,
+            );
+            apply_egui_palette(&ctx);
+            self.theme_pending = false;
+        }
         self.settings_shortcuts(&ctx);
         self.suspended = self.paused
             || (self.prefs.auto_pause

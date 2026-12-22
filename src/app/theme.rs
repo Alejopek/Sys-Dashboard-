@@ -2,10 +2,10 @@ use super::{
     App, Color32, Palette, Pos2, Rect, Stroke, Vec2, database, egui, palette, secondary, tertiary,
     tr, with_alpha,
 };
-use egui::epaint::ClippedShape;
+use egui::epaint::{ClippedShape, Primitive, Vertex};
 
 impl Palette {
-    fn is_light(self) -> bool {
+    pub(super) fn is_light(self) -> bool {
         let c = self.primary;
         3 * c.r() as u16 + 6 * c.g() as u16 + c.b() as u16 > 1280
     }
@@ -102,6 +102,10 @@ impl App {
         if let Err(err) = database::save_flag(&self.db, "light", self.light) {
             self.error = Some(err.to_string());
         }
+        self.reveal_theme(ctx, center);
+    }
+
+    pub(super) fn reveal_theme(&mut self, ctx: &egui::Context, center: Pos2) {
         if !self.prefs.reduce {
             ctx.with_plugin::<Ink, _>(|ink| {
                 *ink = Ink {
@@ -171,15 +175,9 @@ impl egui::Plugin for Ink {
         .fold(0., f32::max);
         let radius = far * t * t * (3. - 2. * t);
         let current = std::mem::take(&mut out.shapes);
-        split(
-            &self.previous,
-            &mut out.shapes,
-            bounds,
-            origin,
-            radius,
-            false,
-        );
-        split(&current, &mut out.shapes, bounds, origin, radius, true);
+        let mut mask = RadialMask::new(origin, radius);
+        mask.paint(ctx, out, self.previous.iter().cloned(), false);
+        mask.paint(ctx, out, current.into_iter(), true);
         out.shapes.push(ClippedShape {
             clip_rect: bounds,
             transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
@@ -193,56 +191,153 @@ impl egui::Plugin for Ink {
     }
 }
 
-fn split(
-    list: &[ClippedShape],
-    out: &mut Vec<ClippedShape>,
-    bounds: Rect,
+// Clip indexed geometry once per batch. The same convex boundary is used for
+// both themes, including glass, textured glyphs and anti-aliased edges.
+const SIDES: usize = 96;
+
+struct RadialMask {
     center: Pos2,
-    radius: f32,
-    inside: bool,
-) {
-    let radius_sq = radius * radius;
-    for item in list {
-        let clip = item.clip_rect.intersect(bounds).intersect(
-            item.transform_after_tessellation
-                .mul_rect(item.shape.visual_bounding_rect())
-                .expand(2.),
-        );
-        if !clip.is_positive() {
-            continue;
+    radius_sq: f32,
+    apothem: f32,
+    normals: [Vec2; SIDES],
+    polygon: Vec<u32>,
+    next: Vec<u32>,
+    outside: Vec<u32>,
+}
+
+impl RadialMask {
+    fn new(center: Pos2, radius: f32) -> Self {
+        let angle = std::f32::consts::TAU / SIDES as f32;
+        Self {
+            center,
+            radius_sq: radius * radius,
+            apothem: radius * (angle * 0.5).cos(),
+            // Visit widely spaced edges first to reject distant triangles early.
+            // 37 and 96 are coprime, so every edge is visited once.
+            normals: std::array::from_fn(|i| Vec2::angled(angle * ((i * 37) % SIDES) as f32)),
+            polygon: Vec::with_capacity(SIDES + 3),
+            next: Vec::with_capacity(SIDES + 3),
+            outside: Vec::with_capacity(SIDES + 3),
         }
-        let nearest = clip.clamp(center).distance_sq(center);
-        let farthest = (clip.center() - center).abs() + clip.size() * 0.5;
-        if nearest >= radius_sq || farthest.length_sq() <= radius_sq {
-            if (nearest < radius_sq) == inside {
-                out.push(item.clone());
-            }
-            continue;
+    }
+
+    // A circle circumscribes the polygon, a second one fits entirely inside.
+    fn classify(&self, rect: Rect) -> Option<bool> {
+        if rect.clamp(self.center).distance_sq(self.center) >= self.radius_sq {
+            return Some(false);
         }
-        let mut emit = |left: f32, top: f32, right: f32, bottom: f32| {
-            let rect =
-                Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)).intersect(clip);
-            if rect.is_positive() {
-                out.push(ClippedShape {
-                    clip_rect: rect,
-                    ..item.clone()
-                });
+        let farthest = (rect.center() - self.center).abs() + rect.size() * 0.5;
+        (farthest.length_sq() <= self.apothem * self.apothem).then_some(true)
+    }
+
+    fn paint(
+        &mut self,
+        ctx: &egui::Context,
+        out: &mut egui::FullOutput,
+        shapes: impl Iterator<Item = ClippedShape>,
+        inside: bool,
+    ) {
+        let visible = shapes
+            .filter(|item| {
+                let rect = item.clip_rect.intersect(
+                    item.transform_after_tessellation
+                        .mul_rect(item.shape.visual_bounding_rect())
+                        .expand(2.),
+                );
+                rect.is_positive() && self.classify(rect) != Some(!inside)
+            })
+            .collect();
+        for batch in ctx.tessellate(visible, out.pixels_per_point) {
+            let Primitive::Mesh(mut mesh) = batch.primitive else {
+                continue;
+            };
+            if self.classify(batch.clip_rect).is_none() {
+                self.clip(&mut mesh, inside);
             }
-        };
-        // All shapes share the same sampling grid, including clipped text.
-        let step = 3.;
-        let mut y = (clip.top() / step).floor() * step;
-        while y < clip.bottom() {
-            let dy = y + step * 0.5 - center.y;
-            let dx = (radius_sq - dy * dy).max(0.).sqrt();
+            if !mesh.indices.is_empty() {
+                out.shapes
+                    .push(ClippedShape::new(batch.clip_rect, egui::Shape::mesh(mesh)));
+            }
+        }
+    }
+
+    fn clip(&mut self, mesh: &mut egui::Mesh, inside: bool) {
+        let indices = std::mem::take(&mut mesh.indices);
+        mesh.indices.reserve(indices.len());
+        for triangle in indices.as_chunks::<3>().0 {
+            let position = |i: usize| mesh.vertices[triangle[i] as usize].pos;
+            let mut bounds = Rect::from_two_pos(position(0), position(1));
+            bounds.extend_with(position(2));
+            if let Some(covered) = self.classify(bounds) {
+                if covered == inside {
+                    mesh.indices.extend_from_slice(triangle);
+                }
+                continue;
+            }
+
+            // Sutherland-Hodgman clipping. Emit each discarded piece immediately
+            // for the old theme so no part is drawn twice.
+            self.polygon.clear();
+            self.polygon.extend_from_slice(triangle);
+            let offset = bounds.center() - self.center;
+            let extent = bounds.size() * 0.5;
+            for &normal in &self.normals {
+                // Skip planes that cannot cut even the original bounding box.
+                if offset.dot(normal) + extent.dot(normal.abs()) < self.apothem {
+                    continue;
+                }
+                let distance = |id: u32| {
+                    (mesh.vertices[id as usize].pos - self.center).dot(normal) - self.apothem
+                };
+                if self.polygon.iter().all(|&i| distance(i) <= 0.) {
+                    continue;
+                }
+                self.next.clear();
+                self.outside.clear();
+                let mut a = *self.polygon.last().unwrap();
+                let mut da =
+                    (mesh.vertices[a as usize].pos - self.center).dot(normal) - self.apothem;
+                for &b in &self.polygon {
+                    let db =
+                        (mesh.vertices[b as usize].pos - self.center).dot(normal) - self.apothem;
+                    if (da > 0.) != (db > 0.) {
+                        let t = da / (da - db);
+                        let (v, w) = (mesh.vertices[a as usize], mesh.vertices[b as usize]);
+                        let id = mesh.vertices.len() as u32;
+                        mesh.vertices.push(Vertex {
+                            pos: v.pos.lerp(w.pos, t),
+                            uv: v.uv.lerp(w.uv, t),
+                            color: v.color.lerp_to_gamma(w.color, t),
+                        });
+                        self.next.push(id);
+                        self.outside.push(id);
+                    }
+                    if db <= 0. {
+                        self.next.push(b);
+                    } else {
+                        self.outside.push(b);
+                    }
+                    a = b;
+                    da = db;
+                }
+                if !inside {
+                    fan(mesh, &self.outside);
+                }
+                std::mem::swap(&mut self.next, &mut self.polygon);
+                if self.polygon.len() < 3 {
+                    break;
+                }
+            }
             if inside {
-                emit(center.x - dx, y, center.x + dx, y + step);
-            } else {
-                emit(clip.left(), y, center.x - dx, y + step);
-                emit(center.x + dx, y, clip.right(), y + step);
+                fan(mesh, &self.polygon);
             }
-            y += step;
         }
+    }
+}
+
+fn fan(mesh: &mut egui::Mesh, polygon: &[u32]) {
+    for i in 2..polygon.len() {
+        mesh.add_triangle(polygon[0], polygon[i - 1], polygon[i]);
     }
 }
 
@@ -264,41 +359,34 @@ mod tests {
     fn radial_reveal_partitions_the_viewport_without_overlap() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(230., 165.));
         let center = Pos2::new(36., 141.);
-        let shape = ClippedShape::new(rect, egui::Shape::rect_filled(rect, 0., Color32::WHITE));
         for radius in [0., 10., 90., 400.] {
-            let mut inside = vec![];
-            let mut outside = vec![];
-            split(
-                std::slice::from_ref(&shape),
-                &mut inside,
-                rect,
-                center,
-                radius,
-                true,
-            );
-            split(
-                std::slice::from_ref(&shape),
-                &mut outside,
-                rect,
-                center,
-                radius,
-                false,
-            );
-            let total: f32 = inside
-                .iter()
-                .chain(&outside)
-                .map(|s| s.clip_rect.area())
-                .sum();
+            let mut mask = RadialMask::new(center, radius);
+            let mut total = 0.;
+            for inside in [true, false] {
+                let mut mesh = egui::Mesh::default();
+                mesh.add_colored_rect(rect, Color32::WHITE);
+                mask.clip(&mut mesh, inside);
+                assert!(mesh.is_valid());
+                for tri in mesh.indices.as_chunks::<3>().0 {
+                    let pos = |i: usize| mesh.vertices[tri[i] as usize].pos;
+                    let (a, b, c) = (pos(0), pos(1), pos(2));
+                    let area = (b - a).rot90().dot(c - a).abs() * 0.5;
+                    total += area;
+                    if area > 0.01 {
+                        let centroid = a + ((b - a) + (c - a)) / 3.;
+                        let signed = mask
+                            .normals
+                            .iter()
+                            .map(|&n| (centroid - center).dot(n) - mask.apothem)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        assert_eq!(signed <= 0., inside);
+                    }
+                }
+            }
             assert!((total - rect.area()).abs() < 0.1);
-            assert!(inside.iter().all(|i| {
-                outside
-                    .iter()
-                    .all(|o| !i.clip_rect.intersect(o.clip_rect).is_positive())
-            }));
-            assert_eq!(
-                inside.iter().any(|s| s.clip_rect.contains(center)),
-                radius > 0.
-            );
         }
     }
 }
+
+#[cfg(test)]
+mod benchmark;

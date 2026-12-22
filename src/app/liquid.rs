@@ -432,7 +432,7 @@ mod tests {
                         modifiers: Default::default(),
                     });
                 }
-                let _ = ctx.run_ui(
+                let mut output = ctx.run_ui(
                     egui::RawInput {
                         events,
                         ..Default::default()
@@ -448,6 +448,7 @@ mod tests {
                         .or(action);
                     },
                 );
+                output.textures_delta.clear();
             }
             action
         };

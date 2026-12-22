@@ -149,9 +149,10 @@ mod tests {
         let prev = chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap();
         let next = chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap();
         for (phase, count) in [(0.07, 14), (0.5, 8)] {
-            let output = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 rolling_time(ui, rect, prev, next, phase)
             });
+            output.textures_delta.clear();
             let digits: Vec<_> = output
                 .shapes
                 .iter()

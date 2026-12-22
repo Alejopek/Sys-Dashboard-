@@ -1,5 +1,6 @@
 //! Settings panel lifecycle, navigation and transitions.
 mod controls;
+mod gallery;
 mod preferences;
 mod sections;
 mod timeline;
@@ -34,6 +35,7 @@ pub struct Panel {
     opened: Option<(Pos2, Instant)>,
     closing: Option<Instant>,
     section: usize,
+    gallery: gallery::Gallery,
     reset: bool,
     anchor: Option<Pos2>,
 }
@@ -135,6 +137,7 @@ impl App {
         ctx.request_repaint();
     }
     fn open_settings(&mut self, at: Pos2) {
+        self.panel.gallery = Default::default();
         self.panel.opened = Some((
             at,
             Instant::now() - Duration::from_secs(self.prefs.reduce as u64),
@@ -252,11 +255,15 @@ impl App {
                         });
                 }
             });
-        if result.should_close() {
-            self.close_settings(ctx);
+        if result.should_close() && self.panel.closing.is_none() {
+            if self.panel.gallery.open {
+                self.toggle_gallery(ctx);
+            } else {
+                self.close_settings(ctx);
+            }
         }
         if before != (self.prefs, self.sound) {
-            if before.0.builtin != self.prefs.builtin {
+            if before.0.palette != self.prefs.palette {
                 self.theme_pending = true;
             }
             if self.prefs.private && !before.0.private {
@@ -277,7 +284,7 @@ impl App {
             ctx.request_repaint();
         }
     }
-    fn panel_contents(&mut self, ui: &mut Ui, r: Rect) {
+    fn settings_home(&mut self, ui: &mut Ui, r: Rect) {
         let body = r.shrink2(vec2(26., 0.));
         let row = |y, h| Rect::from_min_size(body.min + vec2(0., y), vec2(body.width(), h));
         let p = ui.painter().clone();
@@ -462,6 +469,7 @@ mod tests {
     #[test]
     fn minimum_window_supports_clicks_on_all_sections() {
         let ctx = egui::Context::default();
+        let previous = (current(), paused(), crate::app::palette());
         let mut app = App::new(&ctx);
         app.sound = false;
         app.prefs.reduce = true;
@@ -478,7 +486,7 @@ mod tests {
                         modifiers: Default::default(),
                     });
                 }
-                let _ = ctx.run_ui(
+                let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(760., 600.))),
                         events,
@@ -491,6 +499,7 @@ mod tests {
                         app.show_settings(&ctx);
                     },
                 );
+                output.textures_delta.clear();
             }
         };
         click(&mut app, 30., 28.);
@@ -504,8 +513,18 @@ mod tests {
         click(&mut app, 565., 360.);
         assert!(app.prefs.opaque);
         click(&mut app, 520., 450.);
-        assert!(app.prefs.builtin);
-        assert_eq!(app.active_scheme().primary, Palette::FALLBACK.primary);
+        assert!(app.panel.gallery.open);
+        assert_eq!(app.prefs.palette, 0);
+        click(&mut app, 560., 145.);
+        assert_eq!(app.prefs.palette, 1);
+        assert_eq!(app.scheme_for(1, false).primary, Palette::FALLBACK.primary);
+        click(&mut app, 120., 225.);
+        assert_eq!(app.prefs.palette, 2);
+        click(&mut app, 660., 70.);
+        assert!(app.light);
+        assert_eq!(app.prefs.palette, 2);
+        click(&mut app, 70., 70.);
+        assert!(!app.panel.gallery.open);
         click(&mut app, 460., 137.);
         click(&mut app, 150., 360.);
         assert!(app.prefs.private);
@@ -524,5 +543,7 @@ mod tests {
         assert_eq!(Preferences::load(&app.db), app.prefs);
         click(&mut app, 660., 545.);
         assert!(!app.panel.visible());
+        activate(previous.0, previous.1);
+        crate::app::install_palette(previous.2, previous.0.palette);
     }
 }

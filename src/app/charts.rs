@@ -283,7 +283,7 @@ mod tests {
         let ctx = egui::Context::default();
         for n in [0, 1, 60, 120] {
             let samples = vec![42.; n];
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(315.);
                 draw_chart_with_height(
                     ui,
@@ -294,6 +294,7 @@ mod tests {
                     180.,
                 );
             });
+            out.textures_delta.clear();
             assert!(!out.shapes.is_empty());
             for primitive in ctx.tessellate(out.shapes, out.pixels_per_point) {
                 if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {

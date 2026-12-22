@@ -2,6 +2,10 @@
 
 A native Linux desktop system monitor written in Rust with a Material You-inspired fluid glass interface. It supports light and dark modes, English and Spanish UI, and optional Caelestia color matching with a built-in fallback.
 
+Open **Settings → Appearance → Active palette** to preview 20 themes in light or dark mode. Your choice is saved locally. Choose **Caelestia** to follow the system scheme automatically, or **SysDash** for the original colors. Caelestia uses SysDash colors when the scheme is unavailable.
+
+The catalog adapts colors from [Tinted Theming](https://github.com/tinted-theming/schemes), GNOME Adwaita and KDE Breeze. Dracula and Monokai include custom light variants.
+
 ![SysDash overview](./screenshots/dashboard.png)
 
 ## Installation

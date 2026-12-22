@@ -144,7 +144,9 @@ impl App {
             .enumerate()
         {
             let a = slot(top, i, 2);
-            let pal = self.active_scheme().for_mode(i == 1);
+            let pal = self.scheme_for(self.prefs.palette, i == 1);
+            let [green, _, violet, _] =
+                crate::app::palette::accents_for(self.prefs.palette, i == 1);
             let (click, h) = tile(ui, a, name, self.light == (i == 1), purple());
             if click {
                 self.set_light(ui.ctx(), i == 1, a.center());
@@ -166,7 +168,7 @@ impl App {
             for n in 0..3 {
                 let card = slot(screen.shrink(9.).with_min_x(bar.right() + 9.), n, 3);
                 p.rect_filled(card, 9., with_alpha(pal.secondary, 23));
-                let color = [pal.tertiary, teal(), purple()][n];
+                let color = [pal.tertiary, green, violet][n];
                 p.circle_filled(card.min + vec2(12., 13.), 4., color);
                 p.rect_filled(
                     Rect::from_min_size(card.min + vec2(21., 11.), vec2(card.width() * 0.44, 4.)),
@@ -223,16 +225,9 @@ impl App {
         );
         let r = slot(low, 1, 2);
         let title = tr("Paleta activa", "Active palette");
-        let (resp, h) = control(ui, r, title, Some(self.prefs.builtin), tertiary());
-        if resp
-            .on_hover_text(if self.prefs.builtin {
-                tr("Seguir Caelestia", "Follow Caelestia")
-            } else {
-                tr("Usar paleta predeterminada", "Use default palette")
-            })
-            .clicked()
-        {
-            self.prefs.builtin = !self.prefs.builtin;
+        let (resp, h) = control(ui, r, title, None, tertiary());
+        if resp.clicked() {
+            self.toggle_gallery(ui.ctx());
         }
         p.rect_filled(r, 18., with_alpha(tertiary(), (16. + h * 22.) as u8));
         let a = r.left_center();
@@ -240,17 +235,17 @@ impl App {
         label(
             p,
             a + vec2(18., 11.),
-            if self.prefs.builtin {
-                tr("SysDash · Predeterminada", "SysDash · Default")
-            } else if self.scheme.is_some() {
-                "Caelestia"
-            } else {
-                tr("Auto · SysDash", "Auto · SysDash")
-            },
+            super::gallery::name(self.prefs.palette),
             12.,
             muted(),
         );
-        center(p, r.right_center() - vec2(18., 0.), "›", 23., tertiary());
+        center(
+            p,
+            r.right_center() - vec2(18. - h * 3., 0.),
+            "›",
+            23.,
+            tertiary(),
+        );
         for (i, c) in [tertiary(), teal(), blue(), purple(), amber()]
             .into_iter()
             .enumerate()

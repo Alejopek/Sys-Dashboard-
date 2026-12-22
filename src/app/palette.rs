@@ -1,4 +1,4 @@
-use super::{Color32, HashMap, egui, theme};
+use super::{Color32, HashMap, catalog::THEMES, egui, theme};
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -15,12 +15,37 @@ impl Palette {
     };
 }
 
+pub(super) fn resolve(scheme: Option<Palette>, index: usize, light: bool) -> Palette {
+    match index {
+        0 => scheme.unwrap_or(Palette::FALLBACK).for_mode(light),
+        1 => Palette::FALLBACK.for_mode(light),
+        _ => THEMES[index - 2].palette(light),
+    }
+}
+
+pub(super) const fn rgb(value: u32) -> Color32 {
+    Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+const DARK_ACCENTS: [Color32; 4] = [rgb(0x59e5bc), rgb(0x85baff), rgb(0xc2a3ff), rgb(0xffca78)];
+const LIGHT_ACCENTS: [Color32; 4] = [rgb(0x006854), rgb(0x1557ae), rgb(0x6936ae), rgb(0x884900)];
+
+pub(super) fn accents_for(index: usize, light: bool) -> [Color32; 4] {
+    match index {
+        0 | 1 if light => LIGHT_ACCENTS,
+        0 | 1 => DARK_ACCENTS,
+        _ => THEMES[index - 2].accents(light),
+    }
+}
+
+// Install the surface and semantic accents together, only when the theme changes.
 thread_local! {
-    static ACTIVE_PALETTE: std::cell::Cell<Palette> = const { std::cell::Cell::new(Palette::FALLBACK) };
+    static ACTIVE_PALETTE: std::cell::Cell<(Palette, [Color32; 4])> =
+        const { std::cell::Cell::new((Palette::FALLBACK, DARK_ACCENTS)) };
 }
 
 pub(super) fn palette() -> Palette {
-    ACTIVE_PALETTE.with(std::cell::Cell::get)
+    ACTIVE_PALETTE.get().0
 }
 pub(super) fn primary() -> Color32 {
     palette().primary
@@ -47,13 +72,7 @@ pub(super) fn muted() -> Color32 {
     with_alpha(secondary(), 196)
 }
 pub(super) fn accent(light: u32, dark: u32) -> Color32 {
-    let bg = primary();
-    let rgb = if 3 * bg.r() as u16 + 6 * bg.g() as u16 + bg.b() as u16 > 1280 {
-        dark
-    } else {
-        light
-    };
-    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    rgb(if theme::light() { dark } else { light })
 }
 pub(super) fn heat(level: f32) -> Color32 {
     let colors = [
@@ -70,20 +89,20 @@ pub(super) fn heat(level: f32) -> Color32 {
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 pub(super) fn teal() -> Color32 {
-    accent(0x59e5bc, 0x006854)
+    ACTIVE_PALETTE.get().1[0]
 }
 pub(super) fn blue() -> Color32 {
-    accent(0x85baff, 0x1557ae)
+    ACTIVE_PALETTE.get().1[1]
 }
 pub(super) fn purple() -> Color32 {
-    accent(0xc2a3ff, 0x6936ae)
+    ACTIVE_PALETTE.get().1[2]
 }
 pub(super) fn amber() -> Color32 {
-    accent(0xffca78, 0x884900)
+    ACTIVE_PALETTE.get().1[3]
 }
 
-pub(super) fn install_palette(next: Palette) {
-    ACTIVE_PALETTE.with(|active| active.set(next));
+pub(super) fn install_palette(next: Palette, index: usize) {
+    ACTIVE_PALETTE.set((next, accents_for(index, next.is_light())));
 }
 
 pub(super) fn system_scheme_path() -> Option<std::path::PathBuf> {
@@ -175,19 +194,54 @@ mod tests {
     }
 
     #[test]
+    fn only_caelestia_tracks_the_external_palette() {
+        let scheme = Palette {
+            tertiary: rgb(0xc4a7e7),
+            ..Palette::FALLBACK
+        };
+        for light in [false, true] {
+            let fallback = Palette::FALLBACK.for_mode(light);
+            assert_eq!(resolve(None, 0, light).tertiary, fallback.tertiary);
+            assert_eq!(
+                resolve(Some(scheme), 0, light).tertiary,
+                scheme.for_mode(light).tertiary
+            );
+            assert_eq!(resolve(Some(scheme), 1, light).tertiary, fallback.tertiary);
+        }
+    }
+
+    #[test]
+    fn named_palettes_keep_their_own_variants_and_accents() {
+        let initial = ACTIVE_PALETTE.get();
+        for (i, theme) in THEMES.iter().enumerate() {
+            for light in [true, false] {
+                let index = i + 2;
+                let selected = resolve(Some(Palette::FALLBACK), index, light);
+                assert_eq!(selected.primary, theme.palette(light).primary);
+                install_palette(selected, index);
+                assert_eq!([teal(), blue(), purple(), amber()], theme.accents(light));
+            }
+        }
+        ACTIVE_PALETTE.set(initial);
+    }
+
+    #[test]
     fn accents_respond_to_scheme_brightness() {
-        let initial = palette();
+        let initial = ACTIVE_PALETTE.get();
         for bg in [Color32::BLACK, Color32::WHITE] {
-            install_palette(Palette {
-                primary: bg,
-                ..initial
-            });
+            install_palette(
+                Palette {
+                    primary: bg,
+                    ..initial.0
+                },
+                0,
+            );
             let colors = [teal(), blue(), purple(), amber()];
             assert_eq!(colors.into_iter().collect::<HashSet<_>>().len(), 4);
             for c in colors {
                 assert_eq!(c.g() > 128, bg == Color32::BLACK);
             }
         }
-        install_palette(initial);
+        ACTIVE_PALETTE.set(initial);
     }
 }

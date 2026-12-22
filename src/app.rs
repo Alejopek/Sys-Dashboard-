@@ -7,6 +7,7 @@ fn tr(es: &'static str, en: &'static str) -> &'static str {
     if settings::current().english { en } else { es }
 }
 
+mod catalog;
 mod charts;
 mod clock;
 mod dashboard;
@@ -174,12 +175,8 @@ pub(super) struct App {
 }
 
 impl App {
-    fn active_scheme(&self) -> Palette {
-        if self.prefs.builtin {
-            Palette::FALLBACK
-        } else {
-            self.scheme.unwrap_or(Palette::FALLBACK)
-        }
+    fn scheme_for(&self, index: usize, light: bool) -> Palette {
+        palette::resolve(self.scheme, index, light)
     }
     pub(super) fn new(ctx: &egui::Context) -> Self {
         let mut fonts = egui::FontDefinitions::default();
@@ -226,12 +223,8 @@ impl App {
         let prefs = settings::Preferences::load(&db);
         settings::activate(prefs, false);
         install_palette(
-            if prefs.builtin {
-                Palette::FALLBACK
-            } else {
-                scheme.unwrap_or(Palette::FALLBACK)
-            }
-            .for_mode(light),
+            palette::resolve(scheme, prefs.palette, light),
+            prefs.palette,
         );
         apply_egui_palette(ctx);
         Self {

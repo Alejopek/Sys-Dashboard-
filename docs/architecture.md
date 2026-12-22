@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the current implementation of **SysDash** (`sys-dashboard` `1.2.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
+This document describes the current implementation of **SysDash** (`sys-dashboard` `1.3.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
 
 ## System Overview
 
@@ -42,6 +42,7 @@ flowchart LR
 | `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, `Ctrl + ,` / `Ctrl + P` shortcuts, modal ink-open/shard-burst animations, transactional save on diff |
 | `src/app/settings/preferences.rs` | `Preferences` struct, defaults, `load()` validation, transactional `save()`, thread-local `PREFS`/`PAUSED`, `temperature()` formatter |
 | `src/app/settings/controls.rs` | Custom painted controls (`control`, `button`, `tile`, `switch`, `ram_slider`, `slot`, `gear`) with `WidgetInfo` and focus outlines |
+| `src/app/settings/gallery.rs` | Palette picker, preview tiles and bidirectional ink transition |
 | `src/app/settings/sections.rs` | Contents for Monitor, Appearance, Processes, and General tabs |
 | `src/app/settings/timeline.rs` | Thread-local `TIMES` queue converting real sample `Instant`s into x-axis fractions and elapsed chart spans |
 | `src/app/charts.rs` | Shared `draw_chart` / `draw_chart_with_height` renderer (`Percent`, `Bytes`, `Memory { floor }`, `Frequency`), grid ticks, hover crosshair/tooltip |
@@ -49,6 +50,7 @@ flowchart LR
 | `src/app/widgets.rs` | `panel_icon`, `paint_glass_surface`, `reveal`, gradient `area`, and `summary_cards` |
 | `src/app/icons.rs` | Procedural vector icons (`enum Icon`, `icon`, `paint_icon`) |
 | `src/app/format.rs` | `bytes`, `compact_bytes`, `format_duration`, `average`, `speed` |
+| `src/app/catalog.rs` | 20 paired themes in persistent ID order, each with four chart colors per mode |
 | `src/app/palette.rs` | `Palette`, `ACTIVE_PALETTE` thread-local, Caelestia scheme parser, luminance-aware accents, 5-stop `heat()` ramp, `apply_egui_palette` |
 | `src/app/theme.rs` | `Palette::for_mode(light)`, sidebar dark/light toggle, `Ink` `egui::Plugin` performing non-overlapping radial theme reveal |
 | `src/app/liquid.rs` | `SidebarMotion` analytical damped spring, embedded logo loader, `compact_window`, continuous sidebar/content contour mesh, `resource_selector`, drawer contour mesh |
@@ -77,7 +79,7 @@ flowchart LR
 1. `raw_input_hook` clamps `max_texture_side` to at most `2048`.
 2. `clear_color` returns `[0., 0., 0., 0.]` so compositor transparency works behind the viewport fill.
 3. If `theme_pending` is set, installs the resolved palette and reapplies `egui::Visuals` before rendering.
-4. Every `500 ms`, checks `metadata.modified()` on the Caelestia scheme path; if changed, re-parses it and reapplies immediately before rendering when `!prefs.builtin`.
+4. Every `500 ms`, checks `metadata.modified()` on the Caelestia scheme path; if changed, re-parses it and reapplies immediately before rendering when `prefs.palette == 0`.
 5. Consumes `Ctrl + ,` (toggle Settings modal) and `Ctrl + P` (toggle session `paused`).
 6. Computes `suspended = paused || (prefs.auto_pause && (!focused || minimized))`, updates `settings::activate(prefs, suspended)`, and calls `probe.set_enabled(!suspended)`.
 7. Runs `self.refresh()` when `sample_times.is_empty()` or `(!suspended && last_tick.elapsed() >= interval)`. Keeps up to `120` sample `Instant`s and mirrors them into `settings::timeline`.
@@ -118,7 +120,7 @@ flowchart LR
 3. **Thread-local UI state is refreshed before drawing.** `palette::ACTIVE_PALETTE`, `settings::preferences::{PREFS, PAUSED}`, and `settings::timeline::TIMES` are `thread_local!` cells. `shell.rs` calls `settings::activate(self.prefs, self.suspended)` every frame and `settings::record_times(&self.sample_times)` on each sample. Unit tests exercising non-default preferences must call `activate(...)` on their thread.
 4. **Pause suspends collection and destructive actions.** While `suspended` is true, system/GPU/disk/sensor refreshes stop, `probe.set_enabled(false)` pauses background probes, and the process kill button is disabled. The clock still reads wall time but skips its `0.24 s` digit-roll animation (same when unfocused, reduced motion, or a modal is open).
 5. **Privacy and termination safeguards.** When `prefs.private` is enabled, `sampling.rs` omits `.with_cmd(...)`, `settings.rs` clears `process_filter`, existing `row.command` strings, and resets `ProcessSort::Arguments` to `ProcessSort::Cpu`, the Command sort pill is hidden, and the drawer displays "Hidden for privacy". Process termination is disabled when `prefs.readonly` or `suspended`, and defaults to a two-click confirmation within `4 s` tied to `(pid, start_time)`.
-6. **Non-overlapping radial theme reveal (`theme::Ink`).** `set_light` defers palette mutation via `theme_pending` instead of changing colors mid-frame. `Ink` snapshots `out.shapes`, re-lays out text galleys from `galley.job` in `on_end_pass` (avoiding stale font-atlas UVs), and splits previous/current shapes along a `3 px` horizontal grid into disjoint inside/outside regions so translucent glass never double-composites. Any viewport resize cancels the active reveal.
+6. **Non-overlapping radial theme reveal (`theme::Ink`).** `set_light` defers palette mutation via `theme_pending` instead of changing colors mid-frame. `Ink` snapshots `out.shapes`, re-lays out text galleys from `galley.job` in `on_end_pass` (avoiding stale font-atlas UVs), and clips tessellated triangles against a shared 96-sided radial mask. Whole shapes, batches and triangles outside the moving boundary take fast paths. The old and new regions are complementary so translucent glass composites once. Run `cargo test --release --locked benchmark_gallery -- --ignored --nocapture` to measure CPU time and geometry counts. Any viewport resize cancels the active reveal.
 7. **Continuous elastic geometry and damped spring stability.** `SidebarMotion` is an analytical damped spring (`ω = 16`, decay `10`, `dt` clamped to `<= 1.0 s`) that preserves velocity on mid-flight reversal and snaps at `|delta| < 0.001 && |velocity| < 0.035`. `liquid::frame` clamps the active-tab center inside the rail so inner seam coordinates remain monotonic even if a compositor shrinks the window below `760×600`.
 8. **Real-time chart spacing.** When `sample_interval_seconds == 1` (live charts), `settings::timeline::{time_fraction, span}` compute positions from real recorded `Instant`s so changing between `3 s`, `1 s`, and `0.5 s` keeps horizontal spacing proportional to elapsed time. SQLite history charts (`sample_interval_seconds == 60`) use uniform spacing.
 9. **Virtualized process table.** `processes_page` calculates visible `[start..end]` indices from `ui.clip_rect()` and fixed row `stride`, adding spacer gaps above/below so offscreen rows allocate no widgets and trigger no `/proc/<pid>/stat` thread reads (unless sorting by `Threads`).
@@ -132,7 +134,8 @@ flowchart LR
 - Brightness heuristic `3 * R + 6 * G + B > 1280` selects dark vs. light accent variants for `teal()`, `blue()`, `purple()`, `amber()`, and the 5-stop `heat(level)` ramp.
 - **Caelestia integration** (`palette.rs`): checks `<config_dir>/hypr/scheme/current.lua` if `<config_dir>/hypr/hyprland.lua` exists, otherwise `current.conf` (via `dirs::config_dir()`). Parses `key = value` lines (stripping leading `$`, quotes, `#`, and trailing commas) for 6-digit hex `surface`, `onSurface`, and `primary`.
 - **Built-in fallback**: `primary #1d2021`, `secondary #b0a27b`, `tertiary #76adbc`.
-- **Light/dark synthesis**: `Palette::for_mode(light)` returns the scheme verbatim if brightness already matches, or mixes `tertiary` into white (`255`) / near-black (`11`) base surfaces with ink `25` / `245` while preserving the theme's accent.
+- **Palette selection**. The gallery switches pages under an accent wave lasting 560 ms. Selection and mode changes share the radial reveal. IDs 2–21 resolve directly to dark or light variants in `catalog::THEMES`. Keep existing IDs stable.
+- **Light/dark synthesis for Caelestia and SysDash**. `Palette::for_mode(light)` returns the scheme verbatim if brightness already matches, or mixes `tertiary` into white (`255`) / near-black (`11`) base surfaces with ink `25` / `245` while preserving the theme's accent.
 - **Glass surfaces**: viewport fill alpha is `130` (dark), `208` (light), or `255` (`prefs.opaque`). Cards use `glass()` (alpha `174`), inputs/popups `glass_strong()` (alpha `222`), and borders `glass_border()` (`secondary` alpha `47`).
 
 ### Responsive Breakpoints
@@ -186,7 +189,7 @@ All values are stored as integers (`0`/`1` for booleans):
 | Key | Field | Default | Valid Range |
 | --- | --- | --- | --- |
 | `english` | `prefs.english` | `false` (Spanish) | `0..=1` |
-| `builtin` | `prefs.builtin` | `false` (follow Caelestia) | `0..=1` |
+| `palette` | `prefs.palette` | `0` (follow Caelestia) | `0..=21`, migrated from `builtin` when absent |
 | `opaque` | `prefs.opaque` | `false` | `0..=1` |
 | `auto_pause` | `prefs.auto_pause` | `false` | `0..=1` |
 | `reduce_motion` | `prefs.reduce` | `false` | `0..=1` |

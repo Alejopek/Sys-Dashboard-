@@ -310,7 +310,7 @@ mod tests {
                             modifiers: Default::default(),
                         });
                     }
-                    let _ = ctx.run_ui(
+                    let mut output = ctx.run_ui(
                         egui::RawInput {
                             events,
                             ..Default::default()
@@ -322,6 +322,7 @@ mod tests {
                             assert!(tab.center.is_finite());
                         },
                     );
+                    output.textures_delta.clear();
                 }
                 assert!(page == pages[i], "destination {i}");
             }

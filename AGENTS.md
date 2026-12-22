@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.2.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
+Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.3.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
 
 For workflow and conventions, see [CONTRIBUTING.md](CONTRIBUTING.md). For design details, data flow, and extension recipes, see [docs/architecture.md](docs/architecture.md). Release steps live in [docs/releasing.md](docs/releasing.md).
 
@@ -57,7 +57,7 @@ User-local install (separate from system packaging):
 9. **Graphics & theming**:
    - `clear_color` returns `[0., 0., 0., 0.]` for compositor transparency; `raw_input_hook` caps `max_texture_side` to `2048`.
    - Palette reads `<config_dir>/hypr/scheme/current.{lua,conf}` (`lua` when `hyprland.lua` exists), polled by mtime every 500 ms. Luminance threshold `3*r + 6*g + b > 1280` governs light/dark detection and accents.
-   - Mode switches (`set_light`) and `prefs.builtin` toggles set `self.theme_pending = true` so the palette swap applies cleanly on the next frame; external scheme mtime changes reapply before rendering in `shell.rs`.
+   - Mode switches (`set_light`) and `prefs.palette` changes set `self.theme_pending = true` so the palette swap applies cleanly on the next frame; external scheme mtime changes reapply before rendering in `shell.rs`.
 10. **Motion & layout**: respect `prefs.reduce` in animations and transitions; guard custom painters and virtualized rows with `ui.is_sizing_pass()` and `ui.is_rect_visible(r)`.
 11. **Audio feedback** ([src/app/feedback.rs](src/app/feedback.rs)) is gated by `self.sound` (independent of `prefs.reduce`) and spawns a detached thread piping synthesized 48 kHz mono `s16le` PCM to `pw-play`, falling back to `paplay`. Errors must be ignored silently when neither is installed.
 

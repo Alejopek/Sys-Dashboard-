@@ -1,6 +1,6 @@
 # Contributing
 
-This guide covers day-to-day development, checks, conventions, and troubleshooting for **SysDash** (`sys-dashboard` `1.2.0`, window title `Sys Dashboard`). For architecture, data flow, invariants, and extension recipes, see [docs/architecture.md](docs/architecture.md). For release cutting and AUR packaging, see [docs/releasing.md](docs/releasing.md).
+This guide covers day-to-day development, checks, conventions, and troubleshooting for **SysDash** (`sys-dashboard` `1.3.0`, window title `Sys Dashboard`). For architecture, data flow, invariants, and extension recipes, see [docs/architecture.md](docs/architecture.md). For release cutting and AUR packaging, see [docs/releasing.md](docs/releasing.md).
 
 ## Requirements
 
@@ -48,7 +48,7 @@ cargo test --locked
 ```
 
 - Keep `--locked` so checks verify against the committed `Cargo.lock`. Update `Cargo.lock` intentionally when modifying `Cargo.toml`.
-- Unit tests live alongside the code in `#[cfg(test)]` modules (20 tests across 12 modules).
+- Unit tests live alongside the code in `#[cfg(test)]` modules.
 - Under `#[cfg(test)]`, `database::connect()` uses in-memory SQLite instead of touching the user's database file.
 
 | Module | What is tested |
@@ -58,6 +58,8 @@ cargo test --locked
 | `src/app/views/memory.rs` | `memory_bounds` floor/ceiling invariants without flat scales |
 | `src/app/charts.rs` | Chart mesh validity and finite coordinates for 0, 1, 60, and 120 samples |
 | `src/app/clock.rs` | Rolling digit rendering across midnight transition |
+| `src/app/settings/gallery.rs` | Ink coverage, bounds and direction on entry and exit |
+| `src/app/catalog.rs` | Contrast and distinct chart colors in both modes for all 20 themes |
 | `src/app/palette.rs` | Heat-ramp endpoints/midpoint and accent adaptation to background brightness |
 | `src/app/theme.rs` | `Palette::for_mode` inversion and non-overlapping radial reveal partitioning |
 | `src/app/liquid.rs` | Compact window detection, frame contour monotonicity/bounds, damped spring dynamics, logo/collapse hit tests |
@@ -110,6 +112,6 @@ When changing UI, rendering, or platform interactions, verify manually:
 - **No sound cues**: Confirm the sidebar/settings sound toggle is enabled and either `pw-play` or `paplay` is on `PATH`. Playback errors are ignored silently on the worker thread.
 - **GPU usage shows `N/A` or MHz instead of `%`**: The driver does not report utilization via `sysinfo::Gpus`. SysDash falls back to `/sys/class/drm/card<N>/{gt/gt0/rps_cur_freq_mhz,gt_cur_freq_mhz}` when available.
 - **No battery card on Overview**: No entry in `/sys/class/power_supply/*` reports `type` as `Battery`; the fourth Overview card intentionally shows process count instead.
-- **Caelestia palette changes do not apply**: Check that **Active palette** in Settings → Appearance is not set to **SysDash · Default** (`prefs.builtin`). SysDash watches `<config_dir>/hypr/scheme/current.lua` (when `hyprland.lua` exists) or `current.conf` every 500 ms and requires 6-digit hex `surface`, `onSurface`, and `primary` keys.
+- **Caelestia palette changes do not apply**: Check that **Active palette** in Settings → Appearance is set to **Caelestia** (`prefs.palette == 0`). SysDash watches `<config_dir>/hypr/scheme/current.lua` (when `hyprland.lua` exists) or `current.conf` every 500 ms and requires 6-digit hex `surface`, `onSurface`, and `primary` keys.
 - **SQLite error shown on Overview**: If opening `<data_local_dir>/sys-dashboard/database.sqlite` fails at startup, SysDash falls back to in-memory SQLite without failing startup; later write failures populate `app.error` and display at the bottom of Overview.
 - **User install ignores system package updates**: `./install-local.sh` writes `${XDG_DATA_HOME:-$HOME/.local/share}/applications/sys-dashboard.desktop`, which takes precedence over `/usr/share/applications/sys-dashboard.desktop`.
