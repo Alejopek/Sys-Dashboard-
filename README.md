@@ -37,8 +37,11 @@ Open **Sys Dashboard** from your application launcher, run `sys-dashboard` (AUR)
 ## Features
 
 - **Overview**: Live CPU chart, persistent per-minute CPU/RAM history, clock, battery (when present), and top processes.
-- **CPU and GPU**: Core usage, frequencies, load averages, temperatures, and GPU usage/VRAM when exposed by the driver.
-- **Memory and disks**: RAM and swap charts, cache usage, and writable and read-only mounts.
+- **CPU**: Usage, clock and temperature of each core, load averages, and package power in watts after you allow it.
+- **GPU**: Activity, clock, temperature, power and VRAM of each card. Integrated graphics stay hidden until you ask for them.
+- **System**: Distribution and hardware details, uptime, and battery draw, health and remaining time.
+- **Notification icon**: Live CPU ring and RAM level, quick actions, and an optional mode that keeps only the icon after you close the window.
+- **Memory and disks**: RAM and swap charts, what fills the memory, and writable and read-only mounts.
 - **Network**: Live throughput, ping and jitter to `1.1.1.1`, cumulative totals, and click-to-copy IPv4 addresses.
 - **Processes**: Search, sort, detail drawer with I/O and history, privacy mode, and guarded termination.
 

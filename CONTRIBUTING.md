@@ -1,6 +1,6 @@
 # Contributing
 
-This guide covers day-to-day development, checks, conventions, and troubleshooting for **SysDash** (`sys-dashboard` `1.3.0`, window title `Sys Dashboard`). For architecture, data flow, invariants, and extension recipes, see [docs/architecture.md](docs/architecture.md). For release cutting and AUR packaging, see [docs/releasing.md](docs/releasing.md).
+This guide covers day-to-day development, checks, conventions, and troubleshooting for **SysDash** (`sys-dashboard` `1.6.0`, window title `Sys Dashboard`). For architecture, data flow, invariants, and extension recipes, see [docs/architecture.md](docs/architecture.md). For release cutting and AUR packaging, see [docs/releasing.md](docs/releasing.md).
 
 ## Requirements
 
@@ -55,6 +55,9 @@ cargo test --locked
 | --- | --- |
 | `src/app/sampling.rs` | Process identity tracking, privacy mode clearing `command`, lazy thread reads, stale PID history pruning |
 | `src/app/processes.rs` | Safe `ProcessScale` bounds on an empty process list |
+| `src/app/hardware/` | Energy counter wraparound, battery firmware variants, hybrid and multi-socket core mapping, integrated/dedicated GPU classification, sleeping cards, `nvidia-smi` parsing, memory parts adding up, release files |
+| `src/app/tray.rs` | Icon pixels for load and pause, menu language and actions |
+| `src/app/shapes.rs` | Liquid bounds, wave limits, gauge easing that comes to rest |
 | `src/app/views/memory.rs` | `memory_bounds` floor/ceiling invariants without flat scales |
 | `src/app/charts.rs` | Chart mesh validity and finite coordinates for 0, 1, 60, and 120 samples |
 | `src/app/clock.rs` | Rolling digit rendering across midnight transition |
@@ -64,7 +67,7 @@ cargo test --locked
 | `src/app/theme.rs` | `Palette::for_mode` inversion and non-overlapping radial reveal partitioning |
 | `src/app/liquid.rs` | Compact window detection, frame contour monotonicity/bounds, damped spring dynamics, logo/collapse hit tests |
 | `src/app/feedback.rs` | Repeated navigation across all pages, spring endpoints, audio cue amplitude/length, toggle knob squash geometry |
-| `src/app/settings.rs` | Click-through test across all four settings tabs at the minimum `760×600` window size |
+| `src/app/settings.rs` | Click-through test across all five settings tabs at the minimum `760×600` window size |
 | `src/app/settings/preferences.rs` | SQLite round-trip and rejection of out-of-range values |
 | `src/app/settings/timeline.rs` | Live chart span and proportional spacing across refresh-rate changes |
 
@@ -73,7 +76,7 @@ cargo test --locked
 When changing UI, rendering, or platform interactions, verify manually:
 
 - Resize down to `760×600` and above `960×570` (sidebar auto-collapse/expand, stacked Overview charts below `690` width, 2×2 summary cards below `740` width).
-- Switch across all five pages and open/close the process detail drawer (`Esc`, `×`, or backdrop click).
+- Switch across every page, including GPU after revealing it and open/close the process detail drawer (`Esc`, `×`, or backdrop click).
 - Open/close Settings (`Ctrl + ,`, `Esc`, `Done`, or backdrop click) and toggle Spanish/English.
 - Toggle dark/light mode from the sidebar button (radial reveal) and from Settings → Appearance.
 - Press `Ctrl + P` to pause/resume sampling (clock keeps wall time without digit roll; kill button disables).
@@ -97,6 +100,8 @@ When changing UI, rendering, or platform interactions, verify manually:
 | Shared `App` state, `tr`/`trf!`, font setup | `src/app.rs` |
 | Frame loop, shortcuts, page dispatch | `src/app/shell.rs` |
 | Sampling loop and per-process history | `src/app/sampling.rs`, `src/app/sensors.rs`, `src/app/network_probe.rs` |
+| Temperature, power, GPU, battery and system details | `src/app/hardware/` |
+| Notification icon and resident mode | `src/app/tray.rs` |
 | SQLite schema and persistence | `src/app/database.rs` |
 | Settings modal, tabs, prefs, timeline | `src/app/settings.rs`, `src/app/settings/` |
 | Overview and hardware pages | `src/app/dashboard.rs`, `src/app/views.rs`, `src/app/views/` |
@@ -110,7 +115,9 @@ When changing UI, rendering, or platform interactions, verify manually:
 - **Vulkan/wgpu startup error**: `src/main.rs` re-execs once with `SYSDASH_OPENGL=1` on `eframe::Error::Wgpu(_)`. To skip Vulkan directly, launch with `SYSDASH_OPENGL=1 sys-dashboard`. GPU selection defaults to `wgpu::PowerPreference::LowPower` and respects `WGPU_POWER_PREF`.
 - **Ping/jitter shows `N/A` or no IPv4 interfaces appear**: Confirm `ping` and `ip` are on `PATH`, and test `ping -n -c 2 -W 1 1.1.1.1` and `ip -o -4 addr show scope global`.
 - **No sound cues**: Confirm the sidebar/settings sound toggle is enabled and either `pw-play` or `paplay` is on `PATH`. Playback errors are ignored silently on the worker thread.
-- **GPU usage shows `N/A` or MHz instead of `%`**: The driver does not report utilization via `sysinfo::Gpus`. SysDash falls back to `/sys/class/drm/card<N>/{gt/gt0/rps_cur_freq_mhz,gt_cur_freq_mhz}` when available.
+- **There is no GPU section**: only integrated graphics were detected. Use the button at the end of the CPU page or Settings → Hardware.
+- **CPU power shows a lock**: Linux keeps `/sys/class/powercap/*/energy_uj` for root. Press the lock to grant your user access until the next reboot. It needs `pkexec` and a running polkit agent.
+- **The notification icon does not appear**: the panel must implement `org.kde.StatusNotifierWatcher`. Check it with `busctl --user list | grep StatusNotifier`. GNOME needs an extension.
 - **No battery card on Overview**: No entry in `/sys/class/power_supply/*` reports `type` as `Battery`; the fourth Overview card intentionally shows process count instead.
 - **Caelestia palette changes do not apply**: Check that **Active palette** in Settings → Appearance is set to **Caelestia** (`prefs.palette == 0`). SysDash watches `<config_dir>/hypr/scheme/current.lua` (when `hyprland.lua` exists) or `current.conf` every 500 ms and requires 6-digit hex `surface`, `onSurface`, and `primary` keys.
 - **SQLite error shown on Overview**: If opening `<data_local_dir>/sys-dashboard/database.sqlite` fails at startup, SysDash falls back to in-memory SQLite without failing startup; later write failures populate `app.error` and display at the bottom of Overview.

@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the current implementation of **SysDash** (`sys-dashboard` `1.3.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
+This document describes the current implementation of **SysDash** (`sys-dashboard` `1.6.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
 
 ## System Overview
 
@@ -10,7 +10,8 @@ This document describes the current implementation of **SysDash** (`sys-dashboar
 flowchart LR
     Main["src/main.rs (Viewport & GPU)"] --> Shell["shell.rs (Frame loop & routing)"]
     Shell --> Sampling["sampling.rs (Tick & history buffers)"]
-    Sampling --> Sensors["sensors.rs (/proc & /sys)"]
+    Sampling --> Sensors["sensors.rs, hardware/ (/proc & /sys)"]
+    Shell --> Tray["tray.rs (D-Bus thread)"]
     Shell --> Probe["network_probe.rs (Background thread)"]
     Sampling --> Probe
     Sampling --> DB["database.rs (SQLite)"]
@@ -26,18 +27,29 @@ flowchart LR
 | File | Responsibility |
 | --- | --- |
 | `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
-| `src/app.rs` | `tr` / `trf!` localization helpers, `Page`, `ProcessSort`, `ProcessRow`, `GpuSample`, `Sample`, `App` struct, font/sysinfo/DB initialization |
+| `src/app.rs` | `tr` / `trf!` localization helpers, `Page`, `ProcessSort`, `ProcessRow`, `Sample`, `App` struct, font/sysinfo/DB initialization |
 | `src/app/shell.rs` | `eframe::App` impl (`raw_input_hook`, `clear_color`, `ui`), palette mtime polling, pause/focus handling, sampling schedule, page-scoped refreshes, sidebar & central panel layout |
-| `src/app/sampling.rs` | `App::refresh()` and `App::refresh_gpu()`, history ring-buffer caps, PID-reuse-safe process history pruning, 60 s SQLite persistence |
-| `src/app/sensors.rs` | Direct Linux readers: `/proc/<pid>/stat` thread count, `/proc/meminfo` lookup, `/sys/class/power_supply` battery, `/sys/class/drm` GPU clock, process display name fallback |
+| `src/app/sampling.rs` | `App::refresh()` plus the page-scoped `refresh_cpu_sensors()` and `refresh_gpus()`, history ring-buffer caps, PID-reuse-safe process history pruning, 60 s SQLite persistence |
+| `src/app/sensors.rs` | `/proc/<pid>/stat` thread count and process display name fallback |
+| `src/app/hardware.rs`, `src/app/hardware/` | Sysfs readers with an injectable root: `battery`, `cpu` (hwmon per core, RAPL and its polkit unlock), `gpu` (DRM cards, `nvidia-smi` worker), `memory` (composition), `system` (distribution, DMI, packages) |
+| `src/app/tray.rs` | Status notifier icon with its own sampling thread, menu actions and the resident `--tray` mode |
+| `src/app/shapes.rs` | Scalloped badges, liquid fills, thermometers, tick dials, chips and the 30 fps `settle` easing |
 | `src/app/network_probe.rs` | Detached worker thread polling `ping` and `ip` every 5 s over a bounded `sync_channel(1)` |
 | `src/app/database.rs` | SQLite path resolution, legacy config-dir copy migration, schema creation, `stats` and `settings` queries (in-memory under `#[cfg(test)]` or open failure) |
 | `src/app/dashboard.rs` | Overview page: 4 summary cards (CPU, Memory, Download, Battery or Process count), live CPU chart, SQLite history chart, Top 5 processes |
 | `src/app/views.rs` | Shared `stat()`, responsive `grid()`, and `tile()` helpers for hardware pages |
-| `src/app/views/cpu.rs` | CPU & GPU page: load average, max CPU/GPU temperatures, per-core sparkline tiles, CPU activity chart, GPU usage or clock-frequency chart |
+| `src/app/views/cpu.rs` | CPU page: load, temperature and power cards, per-core tiles with thermometer, activity and power/temperature charts, button that reveals a hidden GPU |
+| `src/app/views/gpu.rs` | GPU page: activity die and dial, clock, temperature, power and VRAM for each card |
+| `src/app/views/system.rs` | System page: distribution logo, uptime dial, battery draw and health, component sheet |
+| `src/app/views/composition.rs` | Memory composition bar and its linked legend |
 | `src/app/views/memory.rs` | Memory & disks page: RAM/free/cache/swap cards, dynamically bounded RAM/swap charts (`memory_bounds`), writable disk radial gauges, collapsible read-only mounts |
 | `src/app/views/network.rs` | Network page: download/upload/ping/jitter cards, scaled traffic charts, IPv4 interface cards with click-to-copy IP |
-| `src/app/processes.rs` | Process table: search filter, 7 sort modes, virtualized viewport row rendering, `ProcessScale` heat normalization |
+| `src/app/processes.rs` | Fixed search and filter controls, tree/list/application switch, virtualized rows and `ProcessScale` heat normalization |
+| `src/app/process_tree.rs` | Cached category counts, filtered RAM peak, sibling sorting, iterative traversal and folding |
+| `src/app/process_groups.rs` | Snapshot-local app membership, summed CPU, RSS, disk counters and lazy thread counts |
+| `src/app/process_columns.rs` | Independently configurable fields, units and responsive column widths |
+| `src/app/process_pills.rs` | Accent silhouettes and finite hover and selection transitions |
+| `src/app/process_icons.rs` | Background XDG launcher index and icon decoding, with cached textures and monogram fallback |
 | `src/app/drawer.rs` | Right-edge process detail drawer: staged opacity reveal, chips, executable/command, disk I/O, per-process history chart, guarded kill action |
 | `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, `Ctrl + ,` / `Ctrl + P` shortcuts, modal ink-open/shard-burst animations, transactional save on diff |
 | `src/app/settings/preferences.rs` | `Preferences` struct, defaults, `load()` validation, transactional `save()`, thread-local `PREFS`/`PAUSED`, `temperature()` formatter |
@@ -68,10 +80,10 @@ flowchart LR
    - Embeds `Roboto-Regular.ttf` and `Roboto-Bold.ttf` into `FontFamily::Proportional`, scales Dark theme `text_styles` by `1.12` (capped at `22.`), and disables scroll fade (`scroll.fade.strength = 0.`).
    - Resolves the Caelestia scheme path and modification timestamp, and parses it if present.
    - Registers the `theme::Ink` plugin on `egui::Context`.
-   - Initializes `sysinfo::{System, Networks, Disks, Gpus, Components, Users}` (calling `new_with_refreshed_list()` for networks, disks, and users, with empty fallback for disks/users).
+   - Initializes `sysinfo::{System, Networks, Disks, Users}` and discovers `hardware::{cpu::CpuSensors, gpu::Gpus}` (calling `new_with_refreshed_list()` for networks, disks, and users, with empty fallback for disks/users).
    - Opens SQLite (`database::open()`), loads `light`, `sound`, up to 100 `stats` rows, and `Preferences`, then activates thread-local preferences and palette and applies `egui::Visuals`.
    - Spawns `network_probe::Probe::start()` and performs one initial `network_probe::interface_addresses()` read.
-   - Loads `assets/logo.png` as a linear texture handle and sets the initial page to `settings::pages()[prefs.start].0`.
+   - Loads `assets/logo.png` as a linear texture handle and sets the initial page to `Page::from_id(prefs.start)`, or to the page in `--page=<id>`.
    - Sets `last_tick = Instant::now() - Duration::from_secs(2)` with empty `sample_times`, ensuring the first frame collects an immediate sample.
 
 ### Per-Frame Loop (`src/app/shell.rs`)
@@ -94,19 +106,44 @@ flowchart LR
 | Per-core CPU % & freq | `System::cpus()` per tick | `core_history[i]` (48; UI renders latest 32) | `%` and `GHz` (`N/A` if freq is 0) |
 | Load average | `System::load_average()` per tick | Current only | 1m / 5m / 15m (`N/A` on error) |
 | Physical cores | `System::physical_core_count()` once at startup | Scalar (`0` on failure) | Shown in CPU page subtitle |
-| CPU / GPU temperature | `Components::refresh(true)` on CPU page only | Current only | Max of case-insensitive label matches (`cpu`, `package id`, `tctl`, `tdie`, `coretemp` / `gpu`, `amdgpu`); °C or °F |
-| GPU usage & VRAM | `Gpus::refresh(true)` on CPU page only | `gpu_history` (120), cleared on entering CPU page | First GPU with `usage()` |
-| GPU clock fallback | `sensors::gpu_clock()` (`/sys/class/drm/card<N>/{gt/gt0/rps_cur_freq_mhz,gt_cur_freq_mhz}`) | `gpu_frequency` (120), cleared when any GPU reports usage or on entering CPU page | `MHz`, rounded y-axis ceiling in 200 MHz steps |
+| CPU temperature | `CpuSensors::refresh()` on the CPU and GPU pages | `temperature_history` (120) | hwmon package sensor. Cores match `Core N` labels through `topology/core_id` and `physical_package_id`; AMD exposes only the die |
+| CPU / integrated GPU power | RAPL `package-*` and `uncore` energy deltas on the CPU and GPU pages | `watts_history` (120) | `energy_uj` is root-only: the unlock button runs `pkexec chown <uid>` until reboot |
+| GPU sensors | `Gpus::refresh()` on the GPU page only | Four series (120) per card, cleared on entering | amdgpu/i915/xe sysfs, or `nvidia-smi` on a worker. Suspended cards are never read. Without a usage counter, usage is the time outside RC6 |
+| Memory composition | `/proc/meminfo` per tick | `sample.composition` | Six parts that always add up to `MemTotal` |
 | RAM, Swap, Cache | `System::refresh_memory()` + `/proc/meminfo` `"Cached"` (KiB × 1024) per tick | `memory_history` `(ram_gb, swap_gb)` (120) | `memory_bounds()` pads by 15% (min `0.0625` GB), snaps to `1/16` GB ticks, clamps to `[0, capacity]` |
 | Disks | `Disks::refresh(true)` on Memory page only | Direct from `self.disks` | Partitioned by `is_read_only()`: writable radial gauge tiles, read-only collapsible list |
 | Network throughput | `Networks::refresh(true)` per tick, summed across all interfaces ÷ `elapsed.max(0.01)` | `download_history`, `upload_history` (120) | `B/s`, `KB/s`, `MB/s` (1024-based) or `b/s`, `kb/s`, `Mb/s` (1000-based when `prefs.bits`) |
 | Ping & jitter | Background `ping -n -c 2 -W 1 1.1.1.1` every 5 s | `latency_history`, `jitter_history` (30) | Parses `min/avg/max` fields 1 (avg) and 3 (mdev/jitter); clears history if a reading is `None` |
 | IPv4 interfaces | Background `ip -o -4 addr show scope global` every 5 s (plus once at startup) | `interfaces: Vec<String>` | Prefixed `VPN` for `tailscale*`, `tun*`, `wg*`, `vpn*`; otherwise `Local`. Click copies IP without CIDR suffix |
-| Battery | `sensors::battery_info()` (`/sys/class/power_supply/*`, first `type == "Battery"`) per tick | `(Option<u8>, bool)` | Shows `%` and charging/full/in-use state; falls back to Process count card if absent |
+| Battery | `Battery::read()` (one `uevent` read per supply) per tick | `battery_history` (120, watts) | Adds several packs, derives watts from current × voltage when needed, ignores peripherals; falls back to the Process count card if absent |
 | Processes | `refresh_processes_specifics(All, true, ...)` per tick (`UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`, `.without_tasks()`) | `process_rows`, `process_history` `(cpu%, ram%)` (120 per identity) | Threads excluded (`thread_kind().is_none()`); CPU normalized by logical core count |
 | Process thread count | `sensors::thread_count(pid)` reading `/proc/<pid>/stat` (18th whitespace token after last `)`, field 20) | Lazy `OnceCell<usize>` per `ProcessRow` | Read only for visible rows, open drawer, or explicit `Threads` sort; defaults to `1` on read error |
 | Long-term history | Saved to SQLite `stats` every `60 s` while not suspended | `history` (latest 100 rows) | Plotted as `(CPU, RAM%)` with fixed 60 s spacing |
 | SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Monitor settings tab shows CPU% and MiB |
+
+### Tray and resident mode
+
+`tray::Tray::start` runs one thread that registers the icon, samples CPU, RAM and battery every 3 s and only talks to D-Bus when something visible changed. It does not depend on `App::ui`, because compositors stop painting hidden windows. `App::sync_tray` sends preferences and receives `Action`s.
+
+With `prefs.tray == 2`, closing the window makes `main()` replace the process with `--tray` through `exec`, which frees every graphics resource. Opening it again replaces the process once more, optionally with `--page=<id>`. A resident owns `$XDG_RUNTIME_DIR/sys-dashboard-tray.sock` and exits when a new window connects to it. The window never stays resident without a registered notification host, so it cannot become unreachable.
+
+### Power counters
+
+Linux restricts `energy_uj` to root because it enables side-channel attacks. SysDash never elevates itself: the user presses the lock and polkit runs `/usr/bin/chown <uid>` on the package and `uncore` counters. Ownership, instead of a world-readable mode, keeps them hidden from other users. sysfs resets the owner on reboot.
+
+### Hardware page motion
+
+Live gauges use `shapes::settle`: 0.3 s at 30 fps, and changes under 3 % land directly. Do not replace it with `animate_value_with_time`. Drawing raises GPU activity, so an uncapped transition feeds the gauge that it animates.
+
+### Process navigation
+
+The tree is the default. SQLite stores the layout in `process_tree` and `process_grouped` and hidden controls in `process_filters` (bits 0–6 in `ProcessSort` order, then Apps, Services and System). Search temporarily reveals folded matches. A filtered child whose parent is absent becomes a root. Categories use heuristics based on executable, process name, parent and owner, independently of command collection.
+
+By app groups processes by owner, executable and helper relationships. Shared runtimes use ancestry to distinguish independent applications. Matching any member keeps the entire group in the totals. Expanding the summary exposes the individual processes. RSS totals can count shared pages more than once. Individual history uses a shared, adaptive percentage axis for CPU and RAM.
+
+The ten bits of `process_columns` toggle the default visibility of fields independently of sorting. PID and command belong to individual rows. Privacy mode always suppresses commands.
+
+The drawer can pin one process to the top of the page until it exits or the user stops following it. Pins and folds use the process identity and only live for the current session. Refresh invalidates the cached order. Scrolling only builds visible rows. PNG icons are decoded directly. SVG icons use optional `rsvg-convert` and `timeout` on the same background worker.
 
 ### Process Heat Scaling (`ProcessScale`)
 
@@ -200,7 +237,9 @@ All values are stored as integers (`0`/`1` for booleans):
 | `twelve` | `prefs.twelve` | `false` | `0..=1` |
 | `bits` | `prefs.bits` | `false` | `0..=1` |
 | `fahrenheit` | `prefs.fahrenheit` | `false` | `0..=1` |
-| `start` | `prefs.start` | `0` (`Overview`) | `0..pages().len()` |
+| `start` | `prefs.start` | `0` (`Overview`) | A stable `Page::id()`, not a sidebar position |
+| `tray` | `prefs.tray` | `1` | `0` off, `1` icon while the window is open, `2` stay after closing |
+| `gpu_integrated` | `prefs.gpu` | `false` | `0..=1`. Dedicated cards ignore it |
 | `rate` | `prefs.rate` | `1` (`1000 ms`) | `0`=`3000 ms`, `1`=`1000 ms`, `2`=`500 ms` |
 | `ram_limit` | `prefs.ram_limit` | `0` (`Auto`) | `0..=50` |
 | `sound` | `app.sound` | `true` | `0..=1` |
@@ -225,15 +264,15 @@ All values are stored as integers (`0`/`1` for booleans):
 ### 2. Add a Navigation Page
 
 1. Add a variant to `enum Page` in `src/app.rs`.
-2. Add `(Page::YourPage, Icon::..., tr("...", "..."))` to `settings::pages()` in `src/app/settings.rs` and update the fixed array length `[_; 5]` → `[_; 6]`.
+2. Add `(Page::YourPage, Icon::..., tr("...", "..."))` to `settings::pages()` in `src/app/settings.rs` update its array length, and append the page to `Page` and `Page::from_id()`. Never reorder `Page`: its number is saved in SQLite.
 3. Update the `slot(..., i, 5)` column count and color array in `general_options` (`src/app/settings/sections.rs`) so the startup-view selector includes it.
 4. Create `src/app/views/<name>.rs`, declare `mod <name>;` in `src/app/views.rs`, and dispatch `Page::YourPage => self.<name>_page(ui)` inside `render_page` in `src/app/shell.rs`.
-5. If the page needs an expensive `sysinfo` refresh (`components`, `gpus`, `disks`), trigger it in `shell.rs` inside `if !self.suspended && (entering || due)`.
+5. If the page needs an expensive `sysinfo` refresh (such as `disks`), trigger it in `shell.rs` inside `if !self.suspended && (entering || due)`.
 6. Update the navigation test in `src/app/feedback.rs` (and click coordinates in `src/app/settings.rs` if the startup-view layout shifts).
 
 ### 3. Add a Linux Metric or Background Probe
 
-1. Put raw `/proc` or `/sys` parsing in `src/app/sensors.rs` returning `Option<T>` or a safe default so missing hardware never panics.
+1. Put raw `/proc` or `/sys` parsing in `src/app/hardware/`, take the root as a parameter so tests can use `Fixture`, returning `Option<T>` or a safe default so missing hardware never panics.
 2. Add the field and bounded `VecDeque` history (e.g., cap at `120`) to `App` in `src/app.rs`.
 3. Update it in `App::refresh()` (`src/app/sampling.rs`), or only while its page is active in `src/app/shell.rs`.
 4. Render using `stat(...)`, `panel_icon(...)`, and `draw_chart(...)` with formatters from `format.rs` or `settings::temperature`.
@@ -245,7 +284,9 @@ All values are stored as integers (`0`/`1` for booleans):
 - **Synchronous initial interface lookup**: `App::new` calls `network_probe::interface_addresses()` once on the UI thread before the periodic worker takes over.
 - **Hardcoded ping target**: `ping_stats()` probes `1.1.1.1` (2 ICMP packets, 1 s timeout every 5 s). Offline or ICMP-filtered environments display `N/A` and clear latency/jitter history.
 - **Unbounded `stats` table on disk**: A row is appended every 60 s while running and not suspended. Only the startup `SELECT ... ORDER BY timestamp DESC LIMIT 100` query bounds in-memory history.
-- **Temperature label heuristics**: CPU/GPU temperatures match lowercase substrings against `sysinfo` sensor labels; exotic driver labels may report `N/A`.
+- **Sensor coverage depends on the driver**: AMD CPUs have no per-core temperature, Intel integrated graphics share the package sensor, and `nouveau` reports little more than temperature.
+- **Untested hardware paths**: AMD and NVIDIA readers are covered by fixtures, not by real cards.
+- **Shared RSS is separate from composition**: the composition counts physical pages once, while process and application rows add resident memory.
 - **Single-shot OpenGL fallback**: `main.rs` can replace the process once on `eframe::Error::Wgpu(_)`, but does not retry again if OpenGL/`glow` also fails.
 - **Static `OnlyIfNotSet` process metadata**: `exe`, `user`, and `cmd` are fetched once per PID; post-exec changes are not re-read.
 - **Coordinate-coupled UI tests**: `settings::tests::minimum_window_supports_clicks_on_all_sections`, `feedback::tests::repeated_navigation_in_both_directions`, and `liquid::tests::logo_expands_and_only_the_extended_button_collapses` send hardcoded pointer positions; layout adjustments require updating those test coordinates.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.3.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
+Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.6.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
 
 For workflow and conventions, see [CONTRIBUTING.md](CONTRIBUTING.md). For design details, data flow, and extension recipes, see [docs/architecture.md](docs/architecture.md). Release steps live in [docs/releasing.md](docs/releasing.md).
 
@@ -27,7 +27,7 @@ User-local install (separate from system packaging):
 ## File Boundaries
 
 - `src/main.rs` — viewport setup (`app_id = "sys-dashboard"`, transparent, min `760×600`, default `1100×820`), graphics backend selection, and one-shot OpenGL re-exec fallback.
-- `src/app.rs` — `App` state, font embedding, `tr`/`trf!` localization helpers, and core types (`Page`, `ProcessSort`, `ProcessRow`, `GpuSample`, `Sample`).
+- `src/app.rs` — `App` state, font embedding, `tr`/`trf!` localization helpers, and core types (`Page`, `ProcessSort`, `ProcessRow`, `Sample`).
 - `src/app/` — focused submodules (shell loop, sampling, sensors, network probe, SQLite, settings, theme/palette, charts, views, drawer, feedback).
 - `assets/` — fonts (`Roboto-Regular.ttf`, `Roboto-Bold.ttf`), `logo.png`, and `hicolor/` icons. Fonts, `logo.png`, and the `256x256` icon are embedded at compile time via `include_bytes!`.
 - `sys-dashboard.desktop` — launcher template consumed by both `install-local.sh` and `PKGBUILD`.
@@ -46,13 +46,13 @@ User-local install (separate from system packaging):
 4. **Scoped sampling and lazy `/proc` reads**:
    - `App::refresh()` uses `ProcessRefreshKind::without_tasks()` and `UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`.
    - `ProcessRow::threads()` lazily reads `/proc/{pid}/stat` via `OnceCell` only when displayed in a visible row, the open drawer, or an explicit `Threads` sort.
-   - `components` and `gpus` refresh only on `Page::Cpu`; `disks` refreshes only on `Page::Memory` ([src/app/shell.rs](src/app/shell.rs)). Do not move these into the global tick without measuring cost.
+   - `cpu_sensors` refresh only on `Page::Cpu` and `Page::Gpu`, and `gpus` only on `Page::Gpu`. Never read a card whose `power/runtime_status` is `suspended`: it wakes up; `disks` refreshes only on `Page::Memory` ([src/app/shell.rs](src/app/shell.rs)). Do not move these into the global tick without measuring cost.
 5. **Suspension (`self.suspended`)** is `self.paused || (self.prefs.auto_pause && (!focused || minimized))`. It halts sampling and disables the background network probe, while the clock continues reading wall time without digit-roll animations.
 6. **Background network probe** ([src/app/network_probe.rs](src/app/network_probe.rs)) runs `ip` and `ping` on a single worker thread behind `mpsc::sync_channel(1)` and a `Weak<AtomicBool>` stop flag, polling every 5 s while enabled. Keep periodic blocking subprocesses off the UI thread (`App::new` performs one initial `ip` read at startup).
 7. **SQLite persistence** ([src/app/database.rs](src/app/database.rs)):
    - `#[cfg(test)]` always opens an in-memory database—never touch a real user DB in tests.
    - At runtime, data lives in `<data_local_dir>/sys-dashboard/database.sqlite` (fallback: `std::env::temp_dir()`) with one-time copy migration from legacy `<config_dir>/{dashboard,Sys Dashboard}/database.sqlite`, falling back to in-memory on open failure.
-   - CPU/RAM history rows persist every 60 s while not suspended. Settings keys are integers; `Preferences::load` must ignore out-of-range values and retain defaults (`start` ∈ `0..pages().len()`, `rate` ∈ `0..3` for `[3000, 1000, 500]` ms, `ram_limit` ∈ `0..=50` where `0` = auto).
+   - CPU/RAM history rows persist every 60 s while not suspended. Settings keys are integers; `Preferences::load` must ignore out-of-range values and retain defaults (`start` is a stable `Page::id()`, `tray` ∈ `0..=2`, `rate` ∈ `0..3` for `[3000, 1000, 500]` ms, `ram_limit` ∈ `0..=50` where `0` = auto).
 8. **Localization**: all user-facing strings use `tr(es, en)` or `trf!(es, en, ...)` with Spanish first and English second. Keep both languages concise and aligned.
 9. **Graphics & theming**:
    - `clear_color` returns `[0., 0., 0., 0.]` for compositor transparency; `raw_input_hook` caps `max_texture_side` to `2048`.
@@ -60,6 +60,11 @@ User-local install (separate from system packaging):
    - Mode switches (`set_light`) and `prefs.palette` changes set `self.theme_pending = true` so the palette swap applies cleanly on the next frame; external scheme mtime changes reapply before rendering in `shell.rs`.
 10. **Motion & layout**: respect `prefs.reduce` in animations and transitions; guard custom painters and virtualized rows with `ui.is_sizing_pass()` and `ui.is_rect_visible(r)`.
 11. **Audio feedback** ([src/app/feedback.rs](src/app/feedback.rs)) is gated by `self.sound` (independent of `prefs.reduce`) and spawns a detached thread piping synthesized 48 kHz mono `s16le` PCM to `pw-play`, falling back to `paplay`. Errors must be ignored silently when neither is installed.
+
+12. **Tray** ([src/app/tray.rs](src/app/tray.rs)): D-Bus callbacks run on other threads, so call `Item::speak()` before `tr`. Closing with `prefs.tray == 2` re-execs as `--tray`; only do it while a notification host is registered. Tests never start the tray.
+13. **RAPL power** ([src/app/hardware/cpu.rs](src/app/hardware/cpu.rs)): elevation happens only after a click, through `pkexec chown` of the exact counters. Never widen the mode or persist the permission.
+14. **Hidden GPU**: `App::gpu_visible()` decides whether `Page::Gpu` is reachable. `Page` numbers are persisted; append new pages instead of reordering.
+15. **Gauge motion**: use `shapes::settle`, not `animate_value_with_time`, for values that change with every sample.
 
 ## Pitfalls
 
