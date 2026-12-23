@@ -1,7 +1,7 @@
 use super::{
     App, Battery, Duration, Flow, HashSet, Instant, ProcessRow, Sample, System, VecDeque, database,
     hardware::{memory::Composition, push},
-    network_probe, process_program, tr,
+    history, network_probe, process_program, tr,
 };
 
 impl App {
@@ -179,16 +179,20 @@ impl App {
                 values.pop_front();
             }
         }
-        if self.last_saved.elapsed() >= Duration::from_secs(60) {
-            let ram = if total > 0. { used * 100. / total } else { 0. };
-            if let Err(e) = database::save_sample(&self.db, cpu, ram) {
+        let ram = (used * 100. / total.max(0.001)) as f32;
+        self.activity.history.push(history::now(), cpu, ram);
+        if self.last_saved.elapsed() >= Duration::from_secs(60)
+            && let Some((cpu, ram)) = self.activity.history.minute()
+        {
+            // The longest of both periods wins if another window changed it.
+            let keep =
+                super::settings::Preferences::stored_retention(&self.db).min(self.prefs.retention);
+            let saved = database::save_sample(&self.db, cpu, ram)
+                .and_then(|_| database::prune(&self.db, history::RETENTION[keep]));
+            if let Err(e) = saved {
                 self.error = Some(e.to_string());
-            } else {
-                self.history.push((cpu, ram as f32));
-                if self.history.len() > 100 {
-                    self.history.remove(0);
-                }
             }
+            self.activity.history.invalidate();
             self.last_saved = Instant::now();
         }
     }

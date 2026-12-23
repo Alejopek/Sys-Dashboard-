@@ -51,6 +51,19 @@ pub(super) fn reveal(ui: &egui::Ui, delay: f32, duration: f32) -> f32 {
 }
 
 pub(super) fn area(p: &egui::Painter, points: &[Pos2], base: f32, color: Color32) {
+    if let Some(last) = points.last() {
+        curve(p, points, base, color);
+        tip(p, *last, color);
+    }
+}
+
+/// The mark of the present at the end of a line.
+pub(super) fn tip(p: &egui::Painter, at: Pos2, color: Color32) {
+    p.circle_filled(at, 6., with_alpha(color, 48));
+    p.circle_filled(at, 3., color);
+}
+
+pub(super) fn curve(p: &egui::Painter, points: &[Pos2], base: f32, color: Color32) {
     let mut mesh = egui::Mesh::default();
     for (i, pt) in points.iter().enumerate() {
         mesh.colored_vertex(*pt, with_alpha(color, 82));
@@ -61,12 +74,8 @@ pub(super) fn area(p: &egui::Painter, points: &[Pos2], base: f32, color: Color32
             mesh.add_triangle(k, k - 1, k + 1);
         }
     }
-    if let Some(last) = points.last() {
-        p.add(mesh);
-        p.add(egui::Shape::line(points.to_vec(), Stroke::new(2., color)));
-        p.circle_filled(*last, 6., with_alpha(color, 48));
-        p.circle_filled(*last, 3., color);
-    }
+    p.add(mesh);
+    p.add(egui::Shape::line(points.to_vec(), Stroke::new(2., color)));
 }
 
 pub(super) struct Summary {

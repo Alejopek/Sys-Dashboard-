@@ -1,8 +1,7 @@
 use super::{
     App, Color32, Flow, Icon, Instant, Page, ProcessRow, ProcessScale, Summary, Vec2, amber,
-    average, blue, chart, clock_widget, egui, format_duration, history_chart, liquid, muted,
-    panel_icon, process_header, process_row, purple, secondary, speed, teal, tertiary, tr,
-    with_alpha,
+    average, blue, clock_widget, egui, format_duration, liquid, muted, panel_icon, process_header,
+    process_row, purple, secondary, speed, teal, tertiary, tr, with_alpha,
 };
 
 impl App {
@@ -37,78 +36,12 @@ impl App {
         ui.add_space(16.);
         self.overview_cards(ui);
         ui.add_space(16.);
-        let width = ui.available_width();
-        let chart_row_height = 250.;
-        let stacked = width < 690.;
-        let layout = if stacked {
-            egui::Layout::top_down(egui::Align::Min)
-        } else {
-            egui::Layout::left_to_right(egui::Align::Min)
-        };
-        ui.with_layout(layout, |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(if stacked { width } else { width * 0.62 }, chart_row_height),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    panel_icon(ui, tr("Uso de CPU", "CPU usage"), Icon::Cpu, teal(), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(trf!(
-                                    "Media  {:.1}%    ·    Pico  {:.1}%",
-                                    "Avg  {:.1}%    ·    Peak  {:.1}%",
-                                    average(&self.cpu_history),
-                                    self.cpu_history.iter().copied().fold(0., f32::max)
-                                ))
-                                .color(muted())
-                                .size(12.),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.colored_label(
-                                        teal(),
-                                        if self.suspended {
-                                            tr("En pausa", "Paused")
-                                        } else {
-                                            tr("En vivo", "Live")
-                                        },
-                                    );
-                                },
-                            );
-                        });
-                        chart(ui, &self.cpu_history, "CPU", teal());
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(
-                    if stacked { width } else { width * 0.38 - 8. },
-                    chart_row_height,
-                ),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    panel_icon(
-                        ui,
-                        tr("Historial", "History"),
-                        Icon::Chart,
-                        purple(),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(tr(
-                                        "CPU y RAM  ·  Muestras por minuto",
-                                        "CPU and RAM  ·  Per minute",
-                                    ))
-                                    .color(muted())
-                                    .size(12.),
-                                );
-                            });
-                            history_chart(ui, &self.history);
-                        },
-                    );
-                },
-            );
-        });
+        if let Err(e) = self
+            .activity
+            .panel(ui, &self.db, &mut self.prefs, self.sound)
+        {
+            self.error = Some(e.to_string());
+        }
         ui.add_space(16.);
         panel_icon(
             ui,

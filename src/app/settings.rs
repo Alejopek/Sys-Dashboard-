@@ -7,6 +7,7 @@ mod hardware;
 mod keyboard;
 mod material;
 mod preferences;
+mod retention;
 mod sections;
 mod timeline;
 
@@ -45,6 +46,7 @@ pub struct Panel {
     section: usize,
     gallery: gallery::Gallery,
     recorder: keyboard::Recorder,
+    retention: retention::Retention,
     /// When the visible tab appeared, and from which side.
     shown_at: f64,
     side: f32,
@@ -163,6 +165,7 @@ impl App {
     fn open_settings(&mut self, at: Pos2) {
         self.panel.gallery = Default::default();
         self.panel.recorder = Default::default();
+        self.panel.retention = Default::default();
         self.panel.copied = None;
         self.panel.opened = Some((
             at,
@@ -309,6 +312,15 @@ impl App {
                 feedback::play(Cue::Enable);
             }
             self.save_prefs();
+            if self.prefs.retention != before.0.retention
+                && let Err(e) = crate::app::database::save_value(
+                    &self.db,
+                    "retention",
+                    self.prefs.retention as i64,
+                )
+            {
+                self.error = Some(e.to_string());
+            }
             ctx.request_repaint();
         }
     }
@@ -424,6 +436,7 @@ impl App {
                 self.panel.side = if i > active { 1. } else { -1. };
                 self.panel.shown_at = ui.input(|input| input.time);
                 self.panel.section = i;
+                self.panel.retention = Default::default();
                 self.panel.reset = false;
                 if self.sound {
                     feedback::play(Cue::Navigate);
@@ -491,6 +504,7 @@ impl App {
                 true,
             ) {
                 self.prefs = Preferences::default();
+                self.panel.retention = Default::default();
                 self.sound = true;
                 self.paused = false;
                 self.set_light(ui.ctx(), false, footer.right_center());
@@ -566,6 +580,24 @@ mod tests {
         assert_eq!(app.prefs.interval(), 500);
         click(&mut app, 180., 360.);
         assert!(app.prefs.auto_pause);
+        // Keeping less only deletes after the confirmation.
+        for age in ["-400 days", "-2 days", "-1 hours"] {
+            app.db
+                .execute(
+                    "INSERT INTO stats(cpu,ram,timestamp) VALUES(1,1,datetime('now',?1))",
+                    [age],
+                )
+                .unwrap();
+        }
+        let stored = |app: &App| crate::app::database::storage(&app.db).0;
+        click(&mut app, 666., 450.);
+        assert_eq!((app.prefs.retention, stored(&app)), (0, 3));
+        click(&mut app, 322., 450.);
+        click(&mut app, 670., 355.);
+        assert_eq!((app.prefs.retention, stored(&app)), (0, 3));
+        click(&mut app, 390., 450.);
+        click(&mut app, 670., 355.);
+        assert_eq!((app.prefs.retention, stored(&app)), (1, 2));
         click(&mut app, 211., 137.);
         assert_eq!(app.panel.section, 1);
         click(&mut app, 565., 360.);

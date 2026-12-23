@@ -1,15 +1,15 @@
 //! Content for the monitor, appearance, processes and general tabs.
 use super::{
-    controls::{button, center, control, label, ram_slider, slot, switch, tile},
+    controls::{animate, button, center, control, knob, label, ram_slider, slot, switch, tile},
     gallery::Sheet,
     glyphs::{self, Glyph},
     pages,
 };
 use crate::app::{
-    Action, App, Icon, Page, amber, blue, muted, paint_icon, primary, purple, secondary, teal,
-    tertiary, theme, tr, with_alpha,
+    App, Icon, Page, amber, blue, muted, paint_icon, primary, purple, secondary, teal, tertiary,
+    theme, tr, with_alpha,
 };
-use eframe::egui::{Color32, Pos2, Rect, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
 impl App {
     pub(super) fn monitor_options(&mut self, ui: &Ui, top: Rect, mid: Rect, low: Rect) {
@@ -37,6 +37,37 @@ impl App {
         ) {
             self.paused = !self.paused;
             ui.ctx().request_repaint();
+        }
+        // What the chosen rate costs, next to the choice.
+        if let Some(own) = self
+            .process_rows
+            .iter()
+            .find(|p| p.pid == std::process::id())
+        {
+            let galley = p.layout_no_wrap(
+                format!("{:.1}%  ·  {} MB", own.cpu, own.memory >> 20),
+                FontId::proportional(13.),
+                muted(),
+            );
+            let at = pause.left_center() - vec2(galley.size().x + 16., 0.);
+            let logo = Rect::from_center_size(at - vec2(15., 0.), Vec2::splat(20.));
+            if theme::light() {
+                p.rect_filled(logo.expand(2.), 7., Color32::from_rgb(30, 30, 46));
+            }
+            p.image(
+                self.logo.id(),
+                logo,
+                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                Color32::WHITE,
+            );
+            let area = Rect::from_min_max(logo.min, pos2(pause.left() - 16., logo.bottom()));
+            p.galley(at - vec2(0., galley.size().y / 2.), galley, muted());
+            ui.interact(
+                area,
+                ui.scope_id().with(egui::IdSalt::new("own-usage")),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(tr("Consumo de SysDash", "SysDash usage"));
         }
         for (i, (name, time)) in [
             (tr("Ahorro", "Power saver"), "3 s"),
@@ -71,71 +102,90 @@ impl App {
                 );
             }
         }
-        switch(
-            ui,
-            slot(mid, 0, 2),
-            Icon::Pause,
-            tr("Pausar sin foco", "Pause in background"),
-            tr("Al cambiar de ventana", "When switching windows"),
-            &mut self.prefs.auto_pause,
-            teal(),
-        );
-        switch(
-            ui,
-            slot(mid, 1, 2),
-            Icon::Network,
-            tr("Red en bits", "Network in bits"),
-            tr("Usar Mb/s en vez de MB/s", "Use Mb/s instead of MB/s"),
-            &mut self.prefs.bits,
-            blue(),
-        );
-        p.rect_filled(low, 18., with_alpha(blue(), 17));
-        let logo = Rect::from_center_size(low.left_center() + vec2(36., 0.), Vec2::splat(40.));
-        if theme::light() {
-            p.rect_filled(logo.expand(2.), 14., Color32::from_rgb(30, 30, 46));
+        let tall = mid.union(low);
+        let split = tall.left() + tall.width() * 0.33;
+        self.pause_tile(ui, tall.with_max_x(split - 5.));
+        self.retention_card(ui, tall.with_min_x(split + 5.));
+    }
+
+    /// Another window slides over SysDash, whose bars fall asleep when the option is on.
+    fn pause_tile(&mut self, ui: &Ui, r: Rect) {
+        let c = blue();
+        let title = tr("Pausar sin foco", "Pause in background");
+        let (resp, h) = control(ui, r, title, Some(self.prefs.auto_pause), c);
+        if resp.clicked() {
+            self.prefs.auto_pause = !self.prefs.auto_pause;
         }
-        p.image(
-            self.logo.id(),
-            logo,
-            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-            Color32::WHITE,
+        let t = animate(ui, &resp, self.prefs.auto_pause);
+        let p = ui.painter();
+        p.rect_filled(r, 18., with_alpha(c, (14. + 8. * t + 10. * h) as u8));
+        let scene = Rect::from_min_max(
+            r.min + vec2(18., 16.),
+            pos2(r.right() - 18., r.bottom() - 62.),
         );
+        let back = Rect::from_min_size(scene.min, scene.size() * vec2(0.74, 0.86));
+        p.rect_filled(back, 9., with_alpha(teal(), (46. - 26. * t) as u8));
+        for i in 0..6 {
+            let tall = [0.4, 0.7, 0.5, 0.85, 0.6, 0.45][i] * back.height() * 0.62;
+            let size = vec2(5., tall + (4. - tall) * t);
+            let base = pos2(back.left() + 14. + i as f32 * 11., back.bottom() - 10.);
+            p.rect_filled(
+                Rect::from_min_size(base - vec2(2.5, size.y), size),
+                2.,
+                teal().lerp_to_gamma(muted(), t),
+            );
+        }
+        let front = Rect::from_min_size(
+            scene.max - scene.size() * vec2(0.56, 0.66) - vec2(h * 5., h * 3.),
+            scene.size() * vec2(0.56, 0.66),
+        );
+        p.rect_filled(front, 9., primary().lerp_to_gamma(c, 0.3));
+        for i in 0..3 {
+            p.circle_filled(
+                front.min + vec2(11. + i as f32 * 8., 10.),
+                2.,
+                with_alpha(secondary(), 170),
+            );
+        }
+        for (i, w) in [0.6, 0.4].into_iter().enumerate() {
+            p.rect_filled(
+                Rect::from_min_size(
+                    front.min + vec2(9., 20. + i as f32 * 9.),
+                    vec2(front.width() * w, 4.),
+                ),
+                2.,
+                with_alpha(secondary(), 90),
+            );
+        }
+        if t > 0. {
+            let at = back.min + vec2(17., 16.);
+            for side in [-1., 1.] {
+                p.rect_filled(
+                    Rect::from_center_size(at + vec2(side * 3.5, 0.), vec2(3.5, 12.) * t),
+                    1.5,
+                    secondary(),
+                );
+            }
+        }
         label(
             p,
-            low.left_center() + vec2(68., -10.),
-            tr("Consumo de SysDash", "SysDash usage"),
-            15.,
+            pos2(r.left() + 18., r.bottom() - 40.),
+            title,
+            14.,
             secondary(),
         );
         label(
             p,
-            low.left_center() + vec2(68., 11.),
-            format!(
-                "{}{}",
-                tr("Pausar o reanudar", "Pause or resume"),
-                self.prefs.shortcuts.hint(Action::Pause)
-            ),
+            pos2(r.left() + 18., r.bottom() - 21.),
+            if self.prefs.auto_pause {
+                tr("Activado", "On")
+            } else {
+                tr("Desactivado", "Off")
+            },
             12.,
             muted(),
         );
-        if let Some(proc) = self
-            .process_rows
-            .iter()
-            .find(|p| p.pid == std::process::id())
-        {
-            for (x, title, val) in [
-                (0.56, "CPU", format!("{:.1} %", proc.cpu)),
-                (
-                    0.76,
-                    tr("Memoria", "Memory"),
-                    format!("{:.1} MiB", proc.memory as f64 / 1048576.),
-                ),
-            ] {
-                let at = low.left_center() + vec2(low.width() * x, 0.);
-                label(p, at - vec2(0., 13.), title, 12., blue());
-                label(p, at + vec2(0., 10.), val, 20., secondary());
-            }
-        }
+        knob(p, pos2(r.right() - 40., r.bottom() - 21.), t, c);
     }
     pub(super) fn appearance_options(&mut self, ui: &Ui, top: Rect, mid: Rect, low: Rect) {
         let p = ui.painter();
@@ -377,18 +427,12 @@ impl App {
                 secondary(),
             );
         }
-        switch(
-            ui,
-            slot(mid, 0, 2),
-            Icon::Temperature,
-            tr("Temperatura en °F", "Temperature in °F"),
-            tr(
-                "Usar Fahrenheit en vez de Celsius",
-                "Use Fahrenheit instead of Celsius",
-            ),
-            &mut self.prefs.fahrenheit,
-            amber(),
-        );
+        let units = [("°F", self.prefs.fahrenheit), ("Mb/s", self.prefs.bits)];
+        match chips(ui, slot(mid, 0, 2), tr("Unidades", "Units"), units, amber()) {
+            Some(0) => self.prefs.fahrenheit = !self.prefs.fahrenheit,
+            Some(_) => self.prefs.bits = !self.prefs.bits,
+            None => {}
+        }
         self.shortcut_entry(ui, slot(mid, 1, 2));
         let clock = [
             ("AM/PM", self.prefs.twelve),

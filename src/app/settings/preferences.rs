@@ -2,6 +2,7 @@
 use crate::app::{
     Page,
     catalog::THEMES,
+    history::{RANGES, RETENTION},
     material,
     palette::MATERIAL,
     shortcuts::{self, Shortcuts},
@@ -30,6 +31,10 @@ pub struct Preferences {
     /// Look for a new version when the application starts.
     pub check_updates: bool,
     pub ram_limit: usize,
+    /// Index in `history::RANGES`.
+    pub range: usize,
+    /// Index in `history::RETENTION`. The default never deletes anything.
+    pub retention: usize,
     /// Stable `Page` id.
     pub start: usize,
     /// 0 disables the notification icon, 1 shows it with the window, 2 keeps it after closing.
@@ -67,6 +72,8 @@ impl Default for Preferences {
             shortcuts: Default::default(),
             check_updates: false,
             ram_limit: 0,
+            range: 0,
+            retention: 0,
             start: 0,
             tray: 1,
             gpu: false,
@@ -121,6 +128,19 @@ impl Preferences {
             ("check_updates", &mut self.check_updates),
         ]
     }
+    /// Saved on its own and read again before deleting, so another window with an old value
+    /// neither restores nor applies it.
+    pub fn stored_retention(db: &Connection) -> usize {
+        db.query_row(
+            "SELECT value FROM settings WHERE key='retention'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|v| *v < RETENTION.len())
+        .unwrap_or(0)
+    }
     pub fn load(db: &Connection) -> Self {
         let read = |key: &str| {
             db.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
@@ -151,6 +171,10 @@ impl Preferences {
             .filter(|v| *v < 1 << 10)
             .unwrap_or(0);
         p.ram_limit = read("ram_limit").filter(|&v| v <= 50).unwrap_or(0);
+        p.range = read("history_range")
+            .filter(|v| *v < RANGES.len())
+            .unwrap_or(0);
+        p.retention = Self::stored_retention(db);
         for (key, limit, value) in p.material() {
             if let Some(v) = read(key).filter(|&v| v < limit) {
                 *value = v;
@@ -211,6 +235,7 @@ impl Preferences {
         write("process_columns", self.process_columns)?;
         write("process_filters", self.process_filters)?;
         write("ram_limit", self.ram_limit)?;
+        write("history_range", self.range)?;
         write("start", self.start)?;
         write("rate", self.rate)?;
         write("tray", self.tray)?;

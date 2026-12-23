@@ -1,3 +1,4 @@
+use super::history::Measure;
 use rusqlite::Connection;
 
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub(super) fn open() -> Connection {
     // Keeps the once-a-minute insert from stalling the UI thread on fsync.
     let _ = db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
     let _ = db.execute_batch("CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY AUTOINCREMENT, cpu REAL, ram REAL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)");
+    let _ = db.execute_batch("CREATE INDEX IF NOT EXISTS stats_time ON stats(timestamp)");
     let _ = db.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
     );
@@ -51,15 +53,53 @@ pub(super) fn flag(db: &Connection, key: &str, default: bool) -> bool {
     })
     .unwrap_or(default)
 }
-pub(super) fn history(db: &Connection) -> Vec<(f32, f32)> {
-    let history = db
-        .prepare("SELECT cpu, ram FROM stats ORDER BY id DESC LIMIT 100")
-        .and_then(|mut stmt| {
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
+/// Every stored measurement from a Unix time on, oldest first.
+pub(super) fn measures(db: &Connection, start: f64) -> Vec<Measure> {
+    db.prepare_cached(
+        "SELECT unixepoch(timestamp), cpu, ram FROM stats
+         WHERE timestamp >= datetime(?1,'unixepoch') ORDER BY timestamp",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_map([start as i64], |r| {
+            Ok((r.get::<_, i64>(0)? as f64, r.get(1)?, r.get(2)?))
         })
-        .unwrap_or_default();
-    history.into_iter().rev().collect()
+        .map(|rows| rows.filter_map(Result::ok).collect())
+    })
+    .unwrap_or_default()
+}
+
+/// How many measurements are older than the given days. A failure never reads as zero,
+/// because zero skips the confirmation.
+pub(super) fn older(db: &Connection, days: Option<u32>) -> usize {
+    days.map_or(0, |days| {
+        db.query_row(
+            "SELECT count(*) FROM stats WHERE timestamp < datetime('now','-'||?1||' days')",
+            [days],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_or(usize::MAX, |n| n as usize)
+    })
+}
+
+pub(super) fn prune(db: &Connection, days: Option<u32>) -> rusqlite::Result<usize> {
+    days.map_or(Ok(0), |days| {
+        db.execute(
+            "DELETE FROM stats WHERE timestamp < datetime('now','-'||?1||' days')",
+            [days],
+        )
+    })
+}
+
+/// Stored measurements and the bytes in use by the whole database.
+pub(super) fn storage(db: &Connection) -> (usize, u64) {
+    let count = db.query_row("SELECT count(*) FROM stats", [], |r| r.get::<_, i64>(0));
+    let bytes = db.query_row(
+        "SELECT (page_count - freelist_count) * page_size
+         FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+        [],
+        |r| r.get::<_, i64>(0),
+    );
+    (count.unwrap_or(0) as usize, bytes.unwrap_or(0) as u64)
 }
 
 pub(super) fn save_flag(db: &Connection, key: &str, value: bool) -> rusqlite::Result<usize> {
@@ -76,7 +116,7 @@ pub(super) fn save_value(db: &Connection, key: &str, value: i64) -> rusqlite::Re
     )
 }
 
-pub(super) fn save_sample(db: &Connection, cpu: f32, ram: f64) -> rusqlite::Result<usize> {
+pub(super) fn save_sample(db: &Connection, cpu: f32, ram: f32) -> rusqlite::Result<usize> {
     db.execute(
         "INSERT INTO stats (cpu,ram) VALUES (?1,?2)",
         rusqlite::params![cpu, ram],

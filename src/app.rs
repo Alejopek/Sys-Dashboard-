@@ -7,6 +7,7 @@ fn tr(es: &'static str, en: &'static str) -> &'static str {
     if settings::current().english { en } else { es }
 }
 
+mod activity;
 mod catalog;
 mod charts;
 mod clock;
@@ -16,6 +17,7 @@ mod drawer;
 mod feedback;
 mod format;
 mod hardware;
+mod history;
 mod icons;
 mod liquid;
 mod material;
@@ -41,7 +43,7 @@ mod widgets;
 
 use charts::{
     ChartUnits, ceiling, chart, chart_height, chart_scaled, draw_chart, draw_chart_with_height,
-    history_chart, process_history_chart,
+    process_history_chart,
 };
 use clock::clock_widget;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
@@ -63,7 +65,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use sysinfo::{Disks, Networks, System, Users};
-use widgets::{Summary, area, paint_glass_surface, panel_icon, reveal};
+use widgets::{Summary, area, curve, paint_glass_surface, panel_icon, reveal, tip};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Page {
@@ -187,7 +189,7 @@ pub(super) struct App {
     sample: Sample,
     cpu_history: VecDeque<f32>,
     memory_history: VecDeque<(f32, f32)>,
-    history: Vec<(f32, f32)>,
+    activity: activity::Activity,
     last_tick: Instant,
     last_saved: Instant,
     memory_view: bool,
@@ -281,7 +283,7 @@ impl App {
         let db = database::open();
         let light = database::flag(&db, "light", false);
         let sound = database::flag(&db, "sound", true);
-        let history = database::history(&db);
+        let activity = activity::Activity::load(&db);
         let prefs = settings::Preferences::load(&db);
         settings::activate(prefs, false);
         let mut material = material::Studio::default();
@@ -343,7 +345,7 @@ impl App {
             },
             cpu_history: VecDeque::new(),
             memory_history: VecDeque::new(),
-            history,
+            activity,
             last_tick: Instant::now() - Duration::from_secs(2),
             last_saved: Instant::now(),
             memory_view: false,

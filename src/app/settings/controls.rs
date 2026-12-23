@@ -29,7 +29,7 @@ pub(super) fn gear(p: &Painter, at: Pos2, c: Color32, angle: f32) {
         p.line_segment([at + dir * 6., at + dir * 11.], Stroke::new(3.6, c));
     }
 }
-fn animate(ui: &Ui, resp: &Response, value: bool) -> f32 {
+pub(super) fn animate(ui: &Ui, resp: &Response, value: bool) -> f32 {
     if current().reduce {
         value as u8 as f32
     } else {
@@ -139,7 +139,9 @@ pub(super) fn switch(
         secondary(),
     );
     label(p, r.left_center() + vec2(60., 11.), desc, 12., muted());
-    let at = r.right_center() - vec2(38., 0.);
+    knob(p, r.right_center() - vec2(38., 0.), t, c);
+}
+pub(super) fn knob(p: &Painter, at: Pos2, t: f32, c: Color32) {
     let (shift, size) = feedback::squash(t);
     p.rect_filled(
         Rect::from_center_size(at, vec2(44., 24.)),
@@ -174,6 +176,7 @@ pub(super) fn ram_slider(ui: &Ui, r: Rect, value: &mut usize) {
     }
     if resp.has_focus() {
         outline(p, r, 18., purple());
+        crate::app::activity::keep_arrows(ui, &resp);
         ui.input_mut(|i| {
             if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
                 *value = value.saturating_sub(1);

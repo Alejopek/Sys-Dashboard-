@@ -30,18 +30,6 @@ pub(super) fn chart(ui: &mut egui::Ui, data: &VecDeque<f32>, label: &str, color:
     draw_chart(ui, &[(label, &values, color)], 100., 1, ChartUnits::Percent);
 }
 
-pub(super) fn history_chart(ui: &mut egui::Ui, data: &[(f32, f32)]) {
-    let cpu: Vec<_> = data.iter().map(|sample| sample.0).collect();
-    let ram: Vec<_> = data.iter().map(|sample| sample.1).collect();
-    draw_chart(
-        ui,
-        &[("CPU", &cpu, teal()), ("RAM", &ram, blue())],
-        100.,
-        60,
-        ChartUnits::Percent,
-    );
-}
-
 const PROCESS_SCALE_STEPS: &[f32] = &[
     0.2, 0.4, 0.8, 1., 2., 4., 5., 8., 10., 20., 40., 50., 60., 80., 100.,
 ];
@@ -83,7 +71,7 @@ fn percent_decimals(y_max: f32) -> usize {
     }
 }
 
-fn percent_tick(value: f32, y_max: f32) -> String {
+pub(super) fn percent_tick(value: f32, y_max: f32) -> String {
     let value = if value.abs() < 1e-6 { 0. } else { value };
     let precision = percent_decimals(y_max);
     format!("{value:.precision$}%")
