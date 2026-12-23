@@ -1,28 +1,59 @@
 use super::{
     App, Color32, Cue, Duration, Instant, Page, Stroke, amber, apply_egui_palette, clock_widget,
     egui, feedback, install_palette, liquid, muted, parse_system_palette, primary, reveal,
-    secondary, settings, spring, theme, tr, with_alpha,
+    secondary, settings, spring, theme, tr, tray, with_alpha,
 };
 
 impl App {
     fn render_page(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt(self.page as u8)
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .inner_margin(24.)
-                    .show(ui, |ui| match self.page {
-                        Page::Cpu => self.cpu_page(ui),
-                        Page::Memory => self.memory_page(ui),
-                        Page::Network => self.network_page(ui),
-                        Page::Processes => self.processes_page(ui),
-                        Page::General => self.overview_page(ui),
-                    });
-            });
+        let page = self.page;
+        let mut render = |ui: &mut egui::Ui| {
+            egui::Frame::new()
+                .inner_margin(24.)
+                .show(ui, |ui| match page {
+                    Page::Cpu => self.cpu_page(ui),
+                    Page::Memory => self.memory_page(ui),
+                    Page::Network => self.network_page(ui),
+                    Page::Processes => self.processes_page(ui),
+                    Page::Gpu => self.gpu_page(ui),
+                    Page::System => self.system_page(ui),
+                    Page::General => self.overview_page(ui),
+                });
+        };
+        if page == Page::Processes {
+            // Only scroll the rows, keeping search and the followed process in view.
+            render(ui);
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(page as u8)
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, render);
+        }
+    }
+
+    /// Keep the notification icon in step with the preferences and run what it asks for.
+    fn sync_tray(&mut self, ctx: &egui::Context) {
+        if cfg!(test) {
+            return;
+        }
+        if self.prefs.tray == 0 {
+            self.tray = None;
+            return;
+        }
+        let mut prefs = self.prefs;
+        prefs.gpu = self.gpu_visible();
+        let tray = self
+            .tray
+            .get_or_insert_with(|| tray::Tray::start(prefs, self.paused, Some(ctx.clone())));
+        tray.sync(prefs, self.paused);
+        while let Some(action) = self.tray.as_ref().and_then(tray::Tray::try_action) {
+            match action {
+                tray::Action::Open(page) => self.page = page,
+                tray::Action::TogglePause => self.paused = !self.paused,
+                tray::Action::Show | tray::Action::Quit => {}
+            }
+        }
     }
 
     pub(super) fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
@@ -56,6 +87,10 @@ impl eframe::App for App {
         [0., 0., 0., 0.]
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        tray::window_closed(self.prefs, self.tray.as_ref());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let drawer_before = self.process_drawer_open;
@@ -85,6 +120,12 @@ impl eframe::App for App {
             self.theme_pending = false;
         }
         self.settings_shortcuts(&ctx);
+        self.sync_tray(&ctx);
+        // The answer may arrive while paused or from any page.
+        self.cpu_sensors.poll();
+        if self.page == Page::Gpu && !self.gpu_visible() {
+            self.page = Page::Cpu;
+        }
         self.suspended = self.paused
             || (self.prefs.auto_pause
                 && ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false)));
@@ -165,16 +206,25 @@ impl eframe::App for App {
                     }),
             )
             .show(ui, |ui| {
+                self.gpus
+                    .set_active(self.page == Page::Gpu && !self.suspended);
                 let entering = self.entered.is_none_or(|(p, _)| p != self.page);
                 if !self.suspended && (entering || due) {
                     match self.page {
                         Page::Cpu => {
                             if entering {
-                                self.gpu_history.clear();
-                                self.gpu_frequency.clear();
+                                self.temperature_history.clear();
+                                self.watts_history.clear();
                             }
-                            self.components.refresh(true);
-                            self.refresh_gpu();
+                            self.refresh_cpu_sensors();
+                        }
+                        Page::Gpu => {
+                            if entering {
+                                self.gpus.clear();
+                            }
+                            // An integrated GPU shares the die sensors with the CPU.
+                            self.cpu_sensors.refresh();
+                            self.refresh_gpus();
                         }
                         Page::Memory => self.disks.refresh(true),
                         _ => {}

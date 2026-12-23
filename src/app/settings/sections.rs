@@ -4,8 +4,8 @@ use super::{
     pages,
 };
 use crate::app::{
-    App, Icon, amber, blue, muted, paint_icon, primary, purple, secondary, teal, tertiary, theme,
-    tr, with_alpha,
+    App, Icon, Page, amber, blue, muted, paint_icon, primary, purple, secondary, teal, tertiary,
+    theme, tr, with_alpha,
 };
 use eframe::egui::{Color32, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
@@ -348,12 +348,17 @@ impl App {
             17.,
             secondary(),
         );
-        for (i, (_, icon, name)) in pages().into_iter().enumerate() {
-            let a = slot(top.with_min_y(top.top() + 40.), i, 5);
-            let c = [tertiary(), teal(), purple(), blue(), amber()][i];
-            let (click, h) = tile(ui, a, name, self.prefs.start == i, c);
+        let gpu = self.gpu_visible();
+        let pages = pages()
+            .into_iter()
+            .filter(|(page, ..)| *page != Page::Gpu || gpu);
+        let count = pages.clone().count();
+        for (i, (page, icon, name)) in pages.enumerate() {
+            let a = slot(top.with_min_y(top.top() + 40.), i, count);
+            let c = [tertiary(), teal(), purple(), blue(), amber()][i % 5];
+            let (click, h) = tile(ui, a, name, self.prefs.start == page.id(), c);
             if click {
-                self.prefs.start = i;
+                self.prefs.start = page.id();
             }
             paint_icon(
                 ui,

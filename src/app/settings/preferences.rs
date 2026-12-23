@@ -1,6 +1,5 @@
 //! Saved options and the active preferences for the UI thread.
-use super::pages;
-use crate::app::catalog::THEMES;
+use crate::app::{Page, catalog::THEMES};
 use rusqlite::{Connection, params};
 use std::cell::Cell;
 
@@ -12,11 +11,20 @@ pub struct Preferences {
     /// 0 follows Caelestia, 1 is SysDash, 2 and up follow the stable catalog order.
     pub palette: usize,
     pub ram_limit: usize,
+    /// Stable `Page` id.
     pub start: usize,
+    /// 0 disables the notification icon, 1 shows it with the window, 2 keeps it after closing.
+    pub tray: usize,
+    /// Show integrated graphics. Dedicated cards are always visible.
+    pub gpu: bool,
     pub(super) rate: usize,
     pub auto_pause: bool,
     pub reduce: bool,
     pub compact: bool,
+    pub tree: bool,
+    pub grouped: bool,
+    pub process_columns: usize,
+    pub process_filters: usize,
     pub private: bool,
     pub confirm: bool,
     pub readonly: bool,
@@ -32,10 +40,16 @@ impl Default for Preferences {
             palette: 0,
             ram_limit: 0,
             start: 0,
+            tray: 1,
+            gpu: false,
             rate: 1,
             auto_pause: false,
             reduce: false,
             compact: false,
+            tree: true,
+            grouped: false,
+            process_columns: 0,
+            process_filters: 0,
             private: false,
             confirm: true,
             readonly: false,
@@ -50,19 +64,22 @@ impl Preferences {
     pub fn interval(self) -> u64 {
         RATES[self.rate]
     }
-    fn flags(&mut self) -> [(&'static str, &mut bool); 11] {
+    fn flags(&mut self) -> [(&'static str, &mut bool); 14] {
         [
             ("english", &mut self.english),
             ("opaque", &mut self.opaque),
             ("auto_pause", &mut self.auto_pause),
             ("reduce_motion", &mut self.reduce),
             ("compact", &mut self.compact),
+            ("process_tree", &mut self.tree),
+            ("process_grouped", &mut self.grouped),
             ("private", &mut self.private),
             ("confirm", &mut self.confirm),
             ("readonly", &mut self.readonly),
             ("twelve", &mut self.twelve),
             ("bits", &mut self.bits),
             ("fahrenheit", &mut self.fahrenheit),
+            ("gpu_integrated", &mut self.gpu),
         ]
     }
     pub fn load(db: &Connection) -> Self {
@@ -73,8 +90,11 @@ impl Preferences {
             .ok()
         };
         let mut p = Self::default();
-        if let Some(v) = read("start").filter(|&v| v < pages().len()) {
+        if let Some(v) = read("start").filter(|&v| Page::from_id(v).is_some()) {
             p.start = v;
+        }
+        if let Some(v) = read("tray").filter(|&v| v <= 2) {
+            p.tray = v;
         }
         if let Some(v) = read("rate").filter(|&v| v < RATES.len()) {
             p.rate = v;
@@ -84,6 +104,13 @@ impl Preferences {
             .or_else(|| read("builtin").filter(|&v| v <= 1))
             .filter(|&v| v < THEMES.len() + 2)
             .unwrap_or_default();
+        // Each set bit hides one sort shortcut or category in the toolbar.
+        p.process_columns = read("process_columns")
+            .filter(|v| *v < 1 << 10)
+            .unwrap_or(0);
+        p.process_filters = read("process_filters")
+            .filter(|v| *v < 1 << 10)
+            .unwrap_or(0);
         p.ram_limit = read("ram_limit").filter(|&v| v <= 50).unwrap_or(0);
         for (k, v) in p.flags() {
             if let Some(n @ 0..=1) = read(k) {
@@ -92,7 +119,7 @@ impl Preferences {
         }
         p
     }
-    pub(super) fn save(mut self, db: &mut Connection, sound: bool) -> rusqlite::Result<()> {
+    pub(crate) fn save(mut self, db: &mut Connection, sound: bool) -> rusqlite::Result<()> {
         let tx = db.transaction()?;
         let write = |k: &str, n: usize| {
             tx.execute(
@@ -101,9 +128,12 @@ impl Preferences {
             )
         };
         write("palette", self.palette)?;
+        write("process_columns", self.process_columns)?;
+        write("process_filters", self.process_filters)?;
         write("ram_limit", self.ram_limit)?;
         write("start", self.start)?;
         write("rate", self.rate)?;
+        write("tray", self.tray)?;
         write("sound", sound as usize)?;
         for (k, v) in self.flags() {
             write(k, *v as usize)?;
@@ -132,6 +162,16 @@ pub fn temperature(t: f32) -> String {
     } else {
         format!("{t:.0} °C")
     }
+}
+
+/// Without the unit letter, for dense tiles.
+pub fn degrees(t: f32) -> String {
+    let value = if current().fahrenheit {
+        t * 1.8 + 32.
+    } else {
+        t
+    };
+    format!("{value:.0}°")
 }
 
 #[cfg(test)]
@@ -164,8 +204,11 @@ mod tests {
         assert_eq!(Preferences::load(&db), Preferences::default());
         let mut p = Preferences {
             palette: THEMES.len() + 1,
-            start: 4,
+            start: 6,
+            tray: 2,
             ram_limit: 12,
+            process_filters: 0b101001,
+            process_columns: 0b1101011,
             rate: 2,
             ..Default::default()
         };
@@ -174,7 +217,7 @@ mod tests {
         }
         p.save(&mut db, false).unwrap();
         assert_eq!(Preferences::load(&db), p);
-        db.execute_batch("UPDATE settings SET value=99").unwrap();
+        db.execute_batch("UPDATE settings SET value=1024").unwrap();
         assert_eq!(Preferences::load(&db), Preferences::default());
     }
 }

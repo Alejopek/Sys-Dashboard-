@@ -1,7 +1,7 @@
 use super::{grid, stat, tile};
 use crate::app::{
-    App, ChartUnits, Icon, age, amber, blue, bytes, chart_height, draw_chart, heat, muted,
-    panel_icon, purple, secondary, teal, tr, with_alpha,
+    App, ChartUnits, Icon, age, blue, bytes, chart_height, draw_chart, heat, muted, panel_icon,
+    purple, secondary, teal, tr, with_alpha,
 };
 use eframe::egui::{self, Stroke, Vec2};
 
@@ -19,7 +19,7 @@ impl App {
         let total = self.system.total_memory();
         let used = self.system.used_memory();
         let free = self.system.free_memory();
-        let cache = self.sample.cache;
+        let cache = self.sample.composition.cache;
         let swap = self.system.used_swap();
         let capacity = self.system.total_swap();
         Self::page_title(
@@ -51,11 +51,13 @@ impl App {
             ui,
             [
                 card(tr("RAM usada", "Used RAM"), blue(), used, total),
-                card(tr("RAM libre", "Free RAM"), teal(), free, total),
-                card(tr("Caché", "Cache"), amber(), cache, total),
+                card(tr("RAM libre", "Free RAM"), secondary(), free, total),
+                card(tr("Caché", "Cache"), teal(), cache, total),
                 card("Swap", purple(), swap, capacity),
             ],
         );
+        ui.add_space(16.);
+        super::composition::panel(ui, &self.sample.composition);
         ui.add_space(16.);
         ui.columns(2, |cols| {
             for (i, name, cap, color) in [

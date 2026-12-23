@@ -78,10 +78,17 @@ pub(super) struct Summary {
     pub(super) samples: Vec<f32>,
     pub(super) level: f32,
     pub(super) page: Option<Page>,
+    /// The value needs the user to unlock it. The card becomes a button.
+    pub(super) locked: bool,
 }
 
 impl App {
-    pub(super) fn summary_cards(&mut self, ui: &mut egui::Ui, cards: [Summary; 4]) {
+    pub(super) fn summary_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        cards: [Summary; 4],
+    ) -> Option<usize> {
+        let mut unlocked = None;
         let count = if ui.available_width() < 740. { 2 } else { 4 };
         for (row, chunk) in cards.chunks(count).enumerate() {
             if row > 0 {
@@ -93,7 +100,7 @@ impl App {
                     let t = reveal(ui, i as f32 * 0.055, 0.36);
                     let (r, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 120.),
-                        if c.page.is_some() {
+                        if c.page.is_some() || c.locked {
                             egui::Sense::click()
                         } else {
                             egui::Sense::hover()
@@ -104,7 +111,7 @@ impl App {
                     }
                     let hover = ui.ctx().animate_bool_with_time(
                         resp.id,
-                        c.page.is_some() && resp.hovered(),
+                        (c.page.is_some() || c.locked) && resp.hovered(),
                         0.16,
                     );
                     let r = r.translate(Vec2::new(
@@ -129,6 +136,18 @@ impl App {
                         )
                     };
                     label(51., 26., c.title, 14., secondary());
+                    if c.locked {
+                        let at = Rect::from_center_size(
+                            pos(r.width() - 26., 26.),
+                            Vec2::splat(18. + hover * 3.),
+                        );
+                        p.circle_filled(
+                            at.center(),
+                            14. + hover * 2.,
+                            with_alpha(c.color, (30. + hover * 40.) as u8),
+                        );
+                        paint_icon(ui, Icon::Lock, c.color, at);
+                    }
                     label(
                         15.,
                         61.,
@@ -177,15 +196,25 @@ impl App {
                             c.color,
                         );
                     }
-                    if let Some(page) = c.page
-                        && resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
+                    if c.page.is_none() && !c.locked {
+                        continue;
+                    }
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, c.title)
+                    });
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
                     {
-                        self.page = page;
+                        if let Some(page) = c.page {
+                            self.page = page;
+                        } else {
+                            unlocked = Some(i);
+                        }
                     }
                 }
             });
         }
+        unlocked
     }
 }

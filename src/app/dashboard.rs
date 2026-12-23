@@ -1,11 +1,17 @@
 use super::{
-    App, Color32, Icon, Instant, Page, ProcessRow, ProcessScale, Summary, Vec2, amber, average,
-    blue, chart, clock_widget, egui, history_chart, liquid, muted, panel_icon, process_header,
-    process_row, purple, secondary, speed, teal, tertiary, tr, with_alpha,
+    App, Color32, Flow, Icon, Instant, Page, ProcessRow, ProcessScale, Summary, Vec2, amber,
+    average, blue, chart, clock_widget, egui, format_duration, history_chart, liquid, muted,
+    panel_icon, process_header, process_row, purple, secondary, speed, teal, tertiary, tr,
+    with_alpha,
 };
 
 impl App {
     pub(super) fn overview_page(&mut self, ui: &mut egui::Ui) {
+        let uptime = trf!(
+            "En tiempo real  ·  Encendido hace {}",
+            "Live  ·  Up for {}",
+            format_duration(self.uptime())
+        );
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.heading(
@@ -18,10 +24,7 @@ impl App {
                     egui::RichText::new(if self.suspended {
                         tr("En pausa  ·  Ctrl + P", "Paused  ·  Ctrl + P")
                     } else {
-                        tr(
-                            "Actividad del sistema en tiempo real",
-                            "Live system activity",
-                        )
+                        &uptime
                     })
                     .color(muted())
                     .size(11.),
@@ -161,10 +164,11 @@ impl App {
                     if process_row(
                         ui,
                         row,
-                        false,
+                        None,
                         self.selected_process == Some(row.identity()),
                         scale,
                         self.process_history.get(&row.identity()),
+                        &mut self.process_icons,
                     ) {
                         self.selected_process = Some(row.identity());
                         self.confirm = None;
@@ -181,7 +185,6 @@ impl App {
 }
 impl App {
     fn overview_cards(&mut self, ui: &mut egui::Ui) {
-        let (battery, charging) = self.battery;
         let ram = (self.sample.ram_used / self.sample.ram_total.max(0.001)) as f32;
         let cpu = self.sample.cpu;
         let cards = [
@@ -194,6 +197,7 @@ impl App {
                 samples: self.cpu_history.iter().copied().collect(),
                 level: cpu / 100.,
                 page: Some(Page::Cpu),
+                locked: false,
             },
             Summary {
                 title: tr("Memoria", "Memory"),
@@ -209,6 +213,7 @@ impl App {
                 samples: self.memory_history.iter().map(|v| v.0).collect(),
                 level: ram,
                 page: Some(Page::Memory),
+                locked: false,
             },
             Summary {
                 title: tr("Descarga", "Download"),
@@ -219,24 +224,28 @@ impl App {
                 samples: self.download_history.iter().copied().collect(),
                 level: 0.,
                 page: Some(Page::Network),
+                locked: false,
             },
-            if let Some(b) = battery {
+            if let Some(battery) = &self.battery {
+                let state = match battery.flow {
+                    Flow::Charging => tr("Cargando", "Charging"),
+                    Flow::Discharging => tr("En uso", "In use"),
+                    Flow::Idle if battery.percent > 99. => tr("Completa", "Full"),
+                    Flow::Idle => tr("Conectada", "Plugged in"),
+                };
                 Summary {
                     title: tr("Batería", "Battery"),
                     icon: Icon::Battery,
                     color: amber(),
-                    value: format!("{b}%"),
-                    caption: if charging {
-                        tr("Cargando", "Charging")
-                    } else if b == 100 {
-                        tr("Completa", "Full")
-                    } else {
-                        tr("En uso", "In use")
-                    }
-                    .into(),
-                    samples: vec![],
-                    level: b as f32 / 100.,
-                    page: None,
+                    value: format!("{:.0}%", battery.percent),
+                    caption: match battery.watts.filter(|_| battery.flow != Flow::Idle) {
+                        Some(watts) => format!("{state}  ·  {watts:.1} W"),
+                        None => state.into(),
+                    },
+                    samples: self.battery_history.iter().copied().collect(),
+                    level: battery.percent / 100.,
+                    page: Some(Page::System),
+                    locked: false,
                 }
             } else {
                 Summary {
@@ -248,6 +257,7 @@ impl App {
                     samples: vec![],
                     level: 0.,
                     page: Some(Page::Processes),
+                    locked: false,
                 }
             },
         ];

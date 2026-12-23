@@ -1,11 +1,12 @@
 //! Settings panel lifecycle, navigation and transitions.
 mod controls;
 mod gallery;
+mod hardware;
 mod preferences;
 mod sections;
 mod timeline;
 
-pub(crate) use preferences::{Preferences, activate, current, paused, temperature};
+pub(crate) use preferences::{Preferences, activate, current, degrees, paused, temperature};
 pub(crate) use timeline::{record_times, span, time_fraction};
 
 use super::{
@@ -16,12 +17,14 @@ use super::{
 use controls::{button, center, control, gear, label, outline, slot};
 use eframe::egui::{Ui, vec2};
 
-pub fn pages() -> [(Page, Icon, &'static str); 5] {
+pub fn pages() -> [(Page, Icon, &'static str); 7] {
     [
         (Page::General, Icon::Dashboard, tr("General", "Overview")),
         (Page::Cpu, Icon::Cpu, "CPU"),
+        (Page::Gpu, Icon::Gpu, "GPU"),
         (Page::Memory, Icon::Memory, tr("Memoria", "Memory")),
         (Page::Network, Icon::Network, tr("Red", "Network")),
+        (Page::System, Icon::System, tr("Sistema", "System")),
         (
             Page::Processes,
             Icon::Processes,
@@ -268,6 +271,8 @@ impl App {
             }
             if self.prefs.private && !before.0.private {
                 self.process_filter.clear();
+                self.process_tree.invalidate();
+                self.process_groups.invalidate();
                 if self.process_sort == ProcessSort::Arguments {
                     self.process_sort = ProcessSort::Cpu;
                 }
@@ -278,9 +283,7 @@ impl App {
             if self.sound && !before.1 {
                 feedback::play(Cue::Enable);
             }
-            if let Err(e) = self.prefs.save(&mut self.db, self.sound) {
-                self.error = Some(e.to_string());
-            }
+            self.save_prefs();
             ctx.request_repaint();
         }
     }
@@ -335,7 +338,7 @@ impl App {
         }
         let tabs = row(86., 52.);
         p.rect_filled(tabs, 26., with_alpha(secondary(), 12));
-        let colors = [teal(), purple(), amber(), blue()];
+        let colors = [teal(), purple(), amber(), tertiary(), blue()];
         let active = self.panel.section;
         let at = if self.prefs.reduce {
             active as f32
@@ -343,7 +346,7 @@ impl App {
             ui.ctx()
                 .animate_value_with_time(egui::Id::unique("settings-tab"), active as f32, 0.28)
         };
-        let pill = slot(tabs.shrink(5.), 0, 4);
+        let pill = slot(tabs.shrink(5.), 0, 5);
         let pos = pill.translate(vec2((pill.width() + 10.) * at, 0.));
         p.rect_filled(
             pos.expand2(vec2(10. * (at.fract() * std::f32::consts::PI).sin(), 0.)),
@@ -354,12 +357,13 @@ impl App {
             ("Monitor", Icon::Chart),
             (tr("Apariencia", "Appearance"), Icon::Dashboard),
             (tr("Procesos", "Processes"), Icon::Processes),
+            (tr("Equipo", "Hardware"), Icon::System),
             ("General", Icon::SidebarCollapse),
         ]
         .into_iter()
         .enumerate()
         {
-            let a = slot(tabs.shrink(5.), i, 4);
+            let a = slot(tabs.shrink(5.), i, 5);
             let (resp, h) = control(
                 ui,
                 a,
@@ -372,14 +376,14 @@ impl App {
             if !selected {
                 p.rect_filled(a, 22., with_alpha(colors[i], (h * 27.) as u8));
             }
-            let icon_at = a.center() - vec2(42., 0.);
+            let icon_at = a.center() - vec2(46., 0.);
             paint_icon(
                 ui,
                 icon,
                 if selected { fg } else { colors[i] },
                 Rect::from_center_size(icon_at, Vec2::splat(20. + h * 4.)),
             );
-            center(&p, a.center() + vec2(13., 0.), name, 15., fg);
+            center(&p, a.center() + vec2(12., 0.), name, 14.5, fg);
             if resp.clicked() && active != i {
                 self.panel.section = i;
                 self.panel.reset = false;
@@ -396,6 +400,7 @@ impl App {
             0 => self.monitor_options(ui, top, mid, low),
             1 => self.appearance_options(ui, top, mid, low),
             2 => self.process_options(ui, top, mid, low),
+            3 => self.hardware_options(ui, top, mid, low),
             _ => self.general_options(ui, top, mid, low),
         }
         p.hline(
@@ -525,7 +530,7 @@ mod tests {
         assert_eq!(app.prefs.palette, 2);
         click(&mut app, 70., 70.);
         assert!(!app.panel.gallery.open);
-        click(&mut app, 460., 137.);
+        click(&mut app, 380., 137.);
         click(&mut app, 150., 360.);
         assert!(app.prefs.private);
         click(&mut app, 465., 472.);
@@ -533,13 +538,21 @@ mod tests {
         let scale = ProcessScale::new(&[], 10000);
         assert_eq!(scale.memory, 1000);
         assert_eq!(scale.cpu, 3.);
-        click(&mut app, 630., 137.);
-        click(&mut app, 655., 245.);
+        click(&mut app, 510., 137.);
         assert_eq!(app.panel.section, 3);
+        click(&mut app, 600., 270.);
+        assert_eq!(app.prefs.tray, 2);
+        if !app.gpus.has_dedicated() {
+            click(&mut app, 180., 360.);
+            assert!(app.prefs.gpu);
+        }
+        click(&mut app, 640., 137.);
+        click(&mut app, 665., 245.);
+        assert_eq!(app.panel.section, 4);
         assert_eq!(app.prefs.start, 4);
         click(&mut app, 660., 455.);
         assert!(app.prefs.english);
-        assert_eq!(pages()[4].2, "Processes");
+        assert_eq!(pages()[6].2, "Processes");
         assert_eq!(Preferences::load(&app.db), app.prefs);
         click(&mut app, 660., 545.);
         assert!(!app.panel.visible());

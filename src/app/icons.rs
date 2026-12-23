@@ -21,6 +21,15 @@ pub(super) enum Icon {
     Gpu,
     Temperature,
     Disk,
+    System,
+    Display,
+    Terminal,
+    Package,
+    Bolt,
+    Eye,
+    EyeOff,
+    Layers,
+    Heart,
 }
 
 pub(super) fn icon(ui: &mut egui::Ui, kind: Icon, color: Color32, size: f32) {
@@ -29,7 +38,10 @@ pub(super) fn icon(ui: &mut egui::Ui, kind: Icon, color: Color32, size: f32) {
 }
 
 pub(super) fn paint_icon(ui: &egui::Ui, kind: Icon, color: Color32, rect: Rect) {
-    let p = ui.painter();
+    paint_icon_on(ui.painter(), kind, color, rect);
+}
+
+pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect: Rect) {
     let size = rect.width();
     let stroke = Stroke::new((size / 11.).max(1.25), color);
     let c = rect.center();
@@ -38,6 +50,122 @@ pub(super) fn paint_icon(ui: &egui::Ui, kind: Icon, color: Color32, rect: Rect) 
     let t = rect.top() + size * 0.16;
     let b = rect.bottom() - size * 0.16;
     match kind {
+        Icon::System => {
+            let screen = Rect::from_min_max(
+                Pos2::new(l + size * 0.06, t + size * 0.08),
+                Pos2::new(r - size * 0.06, b - size * 0.2),
+            );
+            p.rect_stroke(screen, 2., stroke, egui::StrokeKind::Inside);
+            p.line_segment(
+                [
+                    Pos2::new(l - size * 0.06, b - size * 0.06),
+                    Pos2::new(r + size * 0.06, b - size * 0.06),
+                ],
+                stroke,
+            );
+        }
+        Icon::Display => {
+            p.rect_stroke(
+                Rect::from_min_max(Pos2::new(l, t), Pos2::new(r, b - size * 0.2)),
+                2.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([Pos2::new(c.x, b - size * 0.2), Pos2::new(c.x, b)], stroke);
+            p.line_segment(
+                [
+                    Pos2::new(c.x - size * 0.16, b),
+                    Pos2::new(c.x + size * 0.16, b),
+                ],
+                stroke,
+            );
+        }
+        Icon::Terminal => {
+            let v = |x, y| c + Vec2::new(x, y) * size;
+            p.add(egui::Shape::line(
+                vec![v(-0.3, -0.24), v(-0.06, 0.), v(-0.3, 0.24)],
+                stroke,
+            ));
+            p.line_segment([v(0.04, 0.26), v(0.32, 0.26)], stroke);
+        }
+        Icon::Package => {
+            let v = |x, y| c + Vec2::new(x, y) * size;
+            p.add(egui::Shape::closed_line(
+                vec![
+                    v(0., -0.36),
+                    v(0.32, -0.18),
+                    v(0.32, 0.18),
+                    v(0., 0.36),
+                    v(-0.32, 0.18),
+                    v(-0.32, -0.18),
+                ],
+                stroke,
+            ));
+            p.add(egui::Shape::line(
+                vec![v(-0.32, -0.18), v(0., 0.), v(0.32, -0.18)],
+                stroke,
+            ));
+            p.line_segment([v(0., 0.), v(0., 0.36)], stroke);
+        }
+        Icon::Bolt => {
+            let v = |x, y| c + Vec2::new(x, y) * size;
+            // Two triangles, since the bolt is concave.
+            for points in [
+                [v(0.1, -0.4), v(-0.26, 0.07), v(0.06, 0.07)],
+                [v(-0.1, 0.4), v(0.26, -0.07), v(-0.06, -0.07)],
+            ] {
+                p.add(egui::Shape::convex_polygon(
+                    points.to_vec(),
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        Icon::Eye | Icon::EyeOff => {
+            for side in [-1., 1.] {
+                p.add(egui::Shape::line(
+                    (0..=12)
+                        .map(|i| {
+                            let u = i as f32 / 12.;
+                            let y = (u * std::f32::consts::PI).sin() * 0.25 * side;
+                            c + Vec2::new((u - 0.5) * 0.82, y) * size
+                        })
+                        .collect(),
+                    stroke,
+                ));
+            }
+            p.circle_filled(c, size * 0.11, color);
+            if matches!(kind, Icon::EyeOff) {
+                let v = Vec2::splat(size * 0.32);
+                p.line_segment([c - v, c + v], stroke);
+            }
+        }
+        Icon::Layers => {
+            for (i, y) in [-0.14_f32, 0.04, 0.22].into_iter().enumerate() {
+                let v = |x: f32, dy: f32| c + Vec2::new(x, y + dy) * size;
+                let mut points = vec![v(-0.34, 0.), v(0., 0.17), v(0.34, 0.)];
+                if i == 0 {
+                    points.extend([v(0., -0.17), v(-0.34, 0.)]);
+                }
+                p.add(egui::Shape::line(points, stroke));
+            }
+        }
+        Icon::Heart => {
+            p.add(egui::Shape::closed_line(
+                (0..28)
+                    .map(|i| {
+                        let a = i as f32 * std::f32::consts::TAU / 28.;
+                        let x = 16. * a.sin().powi(3);
+                        let y = 13. * a.cos()
+                            - 5. * (2. * a).cos()
+                            - 2. * (3. * a).cos()
+                            - (4. * a).cos();
+                        c + Vec2::new(x, -y - 1.5) * size * 0.0215
+                    })
+                    .collect(),
+                stroke,
+            ));
+        }
         Icon::Clock => {
             p.circle_stroke(c, size * 0.36, stroke);
             p.line_segment([c, Pos2::new(c.x, t + size * 0.09)], stroke);
@@ -222,8 +350,8 @@ pub(super) fn paint_icon(ui: &egui::Ui, kind: Icon, color: Color32, rect: Rect) 
         Icon::Battery => {
             p.rect_stroke(
                 Rect::from_min_max(
-                    Pos2::new(l, t + size * 0.24),
-                    Pos2::new(r - size * 0.13, b - size * 0.24),
+                    Pos2::new(l, t + size * 0.12),
+                    Pos2::new(r - size * 0.13, b - size * 0.12),
                 ),
                 2.,
                 stroke,

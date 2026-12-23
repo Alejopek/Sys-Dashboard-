@@ -1,20 +1,24 @@
-use super::{grid, stat, tile};
+use super::{grid, stat, system::short_cpu, tile};
 use crate::app::{
-    App, ChartUnits, Icon, age, amber, average, blue, bytes, chart, draw_chart, heat, muted,
-    panel_icon, purple, secondary, settings, spring, teal, tr, with_alpha,
+    App, ChartUnits, Color32, Icon, Summary, age, amber, average, blue, ceiling, chart,
+    chart_height, draw_chart,
+    hardware::cpu::{Access, CpuSensors},
+    heat, muted, panel_icon, secondary, settings, shapes, spring, teal, tr, with_alpha,
 };
 use eframe::egui::{self, Rect, Vec2};
+use std::collections::VecDeque;
 
 impl App {
     pub(crate) fn cpu_page(&mut self, ui: &mut egui::Ui) {
         let cpus = self.system.cpus();
         let brand = cpus
             .first()
-            .map(|c| c.brand())
-            .unwrap_or(tr("Procesador", "Processor"));
+            .map(|c| short_cpu(c.brand()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| tr("Procesador", "Processor").into());
         Self::page_title(
             ui,
-            tr("CPU y GPU", "CPU and GPU"),
+            "CPU",
             &trf!(
                 "{brand}  ·  {} lógicos  ·  {} físicos",
                 "{brand}  ·  {} logical  ·  {} physical",
@@ -22,16 +26,7 @@ impl App {
                 self.physical_cores
             ),
         );
-        let temp = |keys: &[&str]| {
-            self.components
-                .iter()
-                .filter(|s| keys.iter().any(|k| s.label().to_lowercase().contains(k)))
-                .filter_map(|s| s.temperature())
-                .reduce(f32::max)
-        };
-        let cpu_temp = temp(&["cpu", "package id", "tctl", "tdie", "coretemp"]);
-        let gpu_temp = temp(&["gpu", "amdgpu"]);
-        let gpu = self.gpu_samples.iter().find_map(|g| g.usage);
+        let missing = || tr("N/D", "N/A").to_owned();
         let load = &self.load;
         let cpu = self.sample.cpu;
         let mut total = stat(
@@ -47,51 +42,49 @@ impl App {
             cpu / 100.,
         );
         total.samples = self.cpu_history_detail.iter().copied().collect();
-        let mut graphics = stat(
-            "GPU",
-            Icon::Gpu,
-            purple(),
-            gpu.map_or(tr("N/D", "N/A").into(), |v| format!("{v:.1}%")),
-            gpu_temp.map_or(
-                tr("Temperatura N/D", "Temperature N/A").into(),
-                settings::temperature,
-            ),
-            gpu.map_or(-1., |g| g / 100.),
+        let sensors = &self.cpu_sensors;
+        let mut temperature = stat(
+            tr("Temperatura", "Temperature"),
+            Icon::Temperature,
+            sensors
+                .temperature
+                .map_or(amber(), |t| heat(shapes::warmth(t))),
+            sensors
+                .temperature
+                .map_or_else(missing, settings::temperature),
+            match self.temperature_history.iter().copied().reduce(f32::max) {
+                Some(peak) => trf!("Pico  {}", "Peak  {}", settings::temperature(peak)),
+                None => tr("Sin sensor", "No sensor").into(),
+            },
+            sensors.temperature.map_or(-1., shapes::warmth),
         );
-        if gpu.is_some() {
-            graphics.samples = self.gpu_history.iter().copied().collect();
-        } else if let Some(mhz) = self.gpu_frequency.back() {
-            graphics.value = format!("{mhz:.0} MHz");
-            graphics.caption = tr("Frecuencia gráfica", "Graphics clock").into();
-            graphics.samples = self.gpu_frequency.iter().copied().collect();
-        }
-        self.summary_cards(
+        temperature.samples = self.temperature_history.iter().copied().collect();
+        let power = power_card(sensors, sensors.watts, &self.watts_history);
+        let cores = self.system.cpus().len().max(1) as f32;
+        let clicked = self.summary_cards(
             ui,
             [
                 total,
+                temperature,
+                power,
                 stat(
                     tr("Carga · 1 min", "Load · 1 min"),
                     Icon::Chart,
                     blue(),
                     load.as_ref()
-                        .map_or(tr("N/D", "N/A").into(), |l| format!("{:.2}", l.one)),
+                        .map_or_else(missing, |l| format!("{:.2}", l.one)),
                     load.as_ref()
                         .map_or(tr("Sin datos", "No data").into(), |l| {
                             format!("5m {:.1}  ·  15m {:.1}", l.five, l.fifteen)
                         }),
-                    -1.,
+                    load.as_ref()
+                        .map_or(-1., |l| (l.one as f32 / cores).min(1.)),
                 ),
-                stat(
-                    tr("Temperatura", "Temperature"),
-                    Icon::Temperature,
-                    amber(),
-                    cpu_temp.map_or(tr("N/D", "N/A").into(), settings::temperature),
-                    tr("Sensor de CPU", "CPU sensor").into(),
-                    -1.,
-                ),
-                graphics,
             ],
         );
+        if clicked.is_some() {
+            self.cpu_sensors.unlock(ui.ctx().clone());
+        }
         ui.add_space(16.);
         panel_icon(
             ui,
@@ -107,6 +100,7 @@ impl App {
                     .enumerate()
                     .max_by(|a, b| a.1.usage().total_cmp(&b.1.usage()))
                     .map(|(i, _)| i);
+                let ctx = ui.ctx().clone();
                 grid(ui, cpus.len(), 174., 114., |i, r, resp| {
                     let cpu = &cpus[i];
                     let usage = cpu.usage();
@@ -114,6 +108,7 @@ impl App {
                     let history = &self.core_history[i];
                     let t = spring((elapsed - 0.045 * (i % 7) as f32) / 0.49);
                     let r = r.translate(Vec2::new(0., (1. - t) * 10.));
+                    let hover = shapes::hover_on(&ctx, resp);
                     tile(&p, r, c, resp.hovered());
                     let pos = |x, y| r.min + Vec2::new(x, y);
                     p.text(
@@ -124,12 +119,36 @@ impl App {
                         muted(),
                     );
                     if peak == Some(i) && usage > 0. {
-                        p.text(
-                            pos(r.width() - 13., 18.),
-                            egui::Align2::RIGHT_CENTER,
-                            tr("Pico", "Peak"),
-                            egui::FontId::proportional(12.),
+                        // The busiest core wears a small sun next to its name.
+                        shapes::cookie(
+                            &p,
+                            pos(66., 18.),
+                            5.5 + hover,
+                            8,
+                            elapsed.min(1.) * 2.,
                             c,
+                            c,
+                        );
+                    }
+                    let temperature = self.cpu_sensors.core_temperatures.get(i).copied().flatten();
+                    // Leave a column for the thermometer when the core has a sensor.
+                    let edge = r.width() - if temperature.is_some() { 32. } else { 12. };
+                    if let Some(celsius) = temperature {
+                        shapes::thermometer(
+                            &p,
+                            Rect::from_min_max(
+                                pos(r.width() - 23., 12. - hover * 2.),
+                                pos(r.width() - 12., 60.),
+                            ),
+                            celsius,
+                            t.min(1.),
+                        );
+                        p.text(
+                            pos(edge, 18.),
+                            egui::Align2::RIGHT_CENTER,
+                            settings::degrees(celsius),
+                            egui::FontId::proportional(14.),
+                            secondary(),
                         );
                     }
                     p.text(
@@ -140,7 +159,7 @@ impl App {
                         c,
                     );
                     p.text(
-                        pos(r.width() - 12., 49.),
+                        pos(edge, 49.),
                         egui::Align2::RIGHT_CENTER,
                         if cpu.frequency() > 0 {
                             format!("{:.2} GHz", cpu.frequency() as f32 / 1000.)
@@ -187,50 +206,118 @@ impl App {
                 teal(),
                 |ui| chart(ui, &self.cpu_history_detail, "CPU", teal()),
             );
-            panel_icon(
-                &mut cols[1],
-                if gpu.is_none() && !self.gpu_frequency.is_empty() {
-                    tr("Frecuencia de GPU", "GPU frequency")
-                } else {
-                    tr("Actividad de GPU", "GPU activity")
-                },
-                Icon::Gpu,
-                purple(),
-                |ui| {
-                    if gpu.is_some() {
-                        chart(ui, &self.gpu_history, "GPU", purple());
-                    } else if !self.gpu_frequency.is_empty() {
-                        let mhz: Vec<_> = self.gpu_frequency.iter().copied().collect();
-                        let peak = mhz.iter().copied().fold(0., f32::max);
-                        draw_chart(
+            let ui = &mut cols[1];
+            if self.watts_history.is_empty() {
+                panel_icon(
+                    ui,
+                    tr("Temperatura de CPU", "CPU temperature"),
+                    Icon::Temperature,
+                    amber(),
+                    |ui| {
+                        series(
                             ui,
-                            &[("GPU", &mhz, purple())],
-                            (peak / 200.).ceil().max(1.) * 200.,
-                            1,
-                            ChartUnits::Frequency,
-                        );
-                    } else {
-                        ui.label(tr(
-                            "El controlador no informa el uso de GPU.",
-                            "GPU usage is unavailable from this driver.",
-                        ));
-                    }
-                    for g in &self.gpu_samples {
-                        let mut description = g.name.clone();
-                        if let Some(usage) = g.usage {
-                            description.push_str(&format!("  ·  {usage:.1}%"));
-                        }
-                        if let (Some(used), Some(total)) = (g.used_memory, g.total_memory) {
-                            description.push_str(&format!(
-                                "  ·  VRAM {} / {}",
-                                bytes(used),
-                                bytes(total)
-                            ));
-                        }
-                        ui.label(egui::RichText::new(description).size(12.).color(muted()));
-                    }
-                },
-            );
+                            &self.temperature_history,
+                            tr("Temperatura", "Temperature"),
+                            amber(),
+                            100.,
+                            ChartUnits::Temperature,
+                        )
+                    },
+                );
+            } else {
+                panel_icon(
+                    ui,
+                    tr("Consumo de CPU", "CPU power"),
+                    Icon::Bolt,
+                    amber(),
+                    |ui| {
+                        series(
+                            ui,
+                            &self.watts_history,
+                            tr("Consumo", "Power"),
+                            amber(),
+                            5.,
+                            ChartUnits::Watts,
+                        )
+                    },
+                );
+            }
         });
+        if !self.gpu_visible() && !self.gpus.cards.is_empty() {
+            ui.add_space(16.);
+            self.reveal_gpu(ui);
+        }
     }
+}
+
+/// Watts from RAPL, or the way to unlock them.
+pub(super) fn power_card(
+    sensors: &CpuSensors,
+    watts: Option<f32>,
+    history: &VecDeque<f32>,
+) -> Summary {
+    let (value, caption) = match (sensors.access, watts) {
+        (Access::Waiting, _) => (
+            tr("Autorizando…", "Authorizing…").to_owned(),
+            tr("Confirmá en el diálogo", "Confirm in the dialog").to_owned(),
+        ),
+        (Access::Locked, None) if sensors.denied => (
+            tr("Sin permiso", "Denied").to_owned(),
+            tr("Tocá para reintentar", "Click to retry").to_owned(),
+        ),
+        (Access::Locked, None) => (
+            tr("Activar", "Enable").to_owned(),
+            tr("Pide tu contraseña", "Asks for your password").to_owned(),
+        ),
+        (_, Some(watts)) => (
+            format!("{watts:.1} W"),
+            trf!("Media  {:.1} W", "Avg  {:.1} W", average(history)),
+        ),
+        (Access::Ready, None) => ("…".to_owned(), tr("Midiendo", "Measuring").to_owned()),
+        (Access::Missing, None) => (
+            tr("N/D", "N/A").to_owned(),
+            tr("Sin sensor", "No sensor").to_owned(),
+        ),
+    };
+    let mut card = stat(
+        tr("Consumo", "Power"),
+        Icon::Bolt,
+        amber(),
+        value,
+        caption,
+        -1.,
+    );
+    card.samples = history.iter().copied().collect();
+    card.locked = sensors.access == Access::Locked && watts.is_none();
+    card
+}
+
+pub(super) fn series(
+    ui: &mut egui::Ui,
+    history: &VecDeque<f32>,
+    name: &str,
+    color: Color32,
+    step: f32,
+    units: ChartUnits,
+) {
+    if history.is_empty() {
+        shapes::placeholder(
+            ui,
+            chart_height(ui),
+            Icon::Chart,
+            tr(
+                "Este equipo no informa el dato",
+                "Not reported by this device",
+            ),
+        );
+        return;
+    }
+    let values: Vec<_> = history.iter().copied().collect();
+    draw_chart(
+        ui,
+        &[(name, &values, color)],
+        ceiling(&values, step),
+        1,
+        units,
+    );
 }

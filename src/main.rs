@@ -3,6 +3,12 @@ use app::App;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    if std::env::args().any(|arg| arg == app::tray::RESIDENT_FLAG) {
+        app::tray::run_resident();
+        return Ok(());
+    }
+    app::tray::retire_resident();
+    let page = app::tray::requested_page();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("sys-dashboard")
@@ -28,18 +34,29 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "Sys Dashboard",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(move |cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            if let Some(page) = page {
+                app.open_page(page);
+            }
+            Ok(Box::new(app))
+        }),
     );
     // winit only allows one event loop per process. Retry once with a fresh one.
     if !use_gl && matches!(result, Err(eframe::Error::Wgpu(_))) {
         use std::os::unix::process::CommandExt;
-        if let Ok(path) = std::env::current_exe() {
+        if let Ok(path) = app::tray::executable() {
             let error = std::process::Command::new(path)
                 .args(std::env::args_os().skip(1))
                 .env("SYSDASH_OPENGL", "1")
                 .exec();
             eprintln!("OpenGL fallback failed: {error}");
         }
+    }
+    // Every graphics resource goes away with this process image.
+    if app::tray::should_stay() {
+        let error = app::tray::relaunch([app::tray::RESIDENT_FLAG.to_owned()]);
+        eprintln!("SysDash tray: {error}");
     }
     result
 }

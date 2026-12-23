@@ -1,6 +1,6 @@
 use super::{
-    App, Instant, Page, Rect, Vec2, database, egui, liquid, muted, paint_icon, primary, secondary,
-    settings, tertiary, tr, with_alpha,
+    App, Instant, Page, Rect, Vec2, database, egui, icons::paint_icon_on, liquid, muted, primary,
+    secondary, settings, tertiary, tr, with_alpha,
 };
 use std::{
     io::Write,
@@ -130,36 +130,49 @@ fn links(
     selected: &mut Page,
     indicator: &mut Indicator,
     label_ink: &egui::Painter,
+    gpu: bool,
 ) -> liquid::Tab {
     let compact = open < 0.48;
     let p = ui.painter().clone();
-    let rows = settings::pages().map(|(page, kind, label)| {
-        if page == Page::Processes {
-            ui.add_space(10.);
-        }
-        let (r, resp) = ui.allocate_exact_size(
-            Vec2::new(
-                ui.available_width(),
-                if ui.ctx().content_rect().height() < 555. {
-                    39.
-                } else {
-                    50.
-                },
-            ),
-            egui::Sense::click(),
-        );
-        if resp.clicked() {
-            *selected = page;
-        }
-        (page, kind, label, r, resp)
-    });
+    // The GPU row slides open instead of making the rest of the rail jump.
+    let shown = if settings::current().reduce {
+        gpu as u8 as f32
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(egui::Id::unique("gpu-row"), gpu, 0.28)
+    };
+    // The header and the lower controls need about 300 points.
+    let height = ((ui.ctx().content_rect().height() - 300.) / (6. + shown) - 3.).clamp(32., 50.);
+    let pages = settings::pages()
+        .into_iter()
+        .filter(|(page, ..)| *page != Page::Gpu || shown > 0.);
+    let rows: Vec<_> = pages
+        .map(|(page, kind, label)| {
+            let open = if page == Page::Gpu { shown } else { 1. };
+            if page == Page::Processes {
+                ui.add_space(10.);
+            }
+            let (r, resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), height * open),
+                egui::Sense::click(),
+            );
+            if resp.clicked() {
+                *selected = page;
+            }
+            (page, kind, label, r, resp)
+        })
+        .collect();
     // Resolve the destination once, after all hit tests, in either direction.
     let mut target = rows[0].3.center().y;
+    let label_ink = label_ink.clone();
     for (page, kind, label, r, resp) in rows {
         let active = page == *selected;
         let hover = ui
             .ctx()
             .animate_bool_with_time(resp.id, resp.hovered(), 0.14);
+        // Clip the sliding row so its icon never overlaps the next one.
+        let p = p.with_clip_rect(p.clip_rect().intersect(r.expand2(Vec2::new(4., 1.))));
+        let label_ink = label_ink.with_clip_rect(p.clip_rect());
         if active {
             target = r.center().y;
         } else if hover > 0. {
@@ -171,8 +184,8 @@ fn links(
         }
         let color = if active { tertiary() } else { muted() };
         let center = r.left_center() + Vec2::new(30. - 4. * open + hover * 2., 0.);
-        paint_icon(
-            ui,
+        paint_icon_on(
+            &p,
             kind,
             color,
             Rect::from_center_size(center, Vec2::splat(21. + hover * 2.)),
@@ -211,7 +224,15 @@ impl App {
         let mut label_ink = ui.painter().clone();
         label_ink.multiply_opacity(((open - 0.48) / 0.45).clamp(0., 1.));
         let p = ui.painter().clone();
-        let tab = links(ui, open, &mut self.page, &mut self.indicator, &label_ink);
+        let gpu = self.gpu_visible();
+        let tab = links(
+            ui,
+            open,
+            &mut self.page,
+            &mut self.indicator,
+            &label_ink,
+            gpu,
+        );
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             self.settings_button(ui, open);
             let (r, resp) =
@@ -285,21 +306,23 @@ mod tests {
         let pages = [
             Page::General,
             Page::Cpu,
+            Page::Gpu,
             Page::Memory,
             Page::Network,
+            Page::System,
             Page::Processes,
         ];
         for open in [0., 1.] {
             let ctx = egui::Context::default();
             let mut page = Page::General;
             let mut indicator = Indicator::default();
-            for i in [4, 0, 3, 1, 2, 1, 0, 4, 2, 3, 0]
+            for i in [6, 0, 5, 1, 2, 4, 0, 6, 3, 5, 0]
                 .into_iter()
                 .cycle()
                 .take(110)
             {
                 let pos =
-                    egui::Pos2::new(27., 25. + 53. * i as f32 + if i == 4 { 10. } else { 0. });
+                    egui::Pos2::new(27., 25. + 53. * i as f32 + if i == 6 { 10. } else { 0. });
                 for pressed in [None, Some(true), Some(false)] {
                     let mut events = vec![egui::Event::PointerMoved(pos)];
                     if let Some(pressed) = pressed {
@@ -318,7 +341,7 @@ mod tests {
                         |ui| {
                             ui.set_width(60. + 140. * open);
                             let ink = ui.painter().clone();
-                            let tab = links(ui, open, &mut page, &mut indicator, &ink);
+                            let tab = links(ui, open, &mut page, &mut indicator, &ink, true);
                             assert!(tab.center.is_finite());
                         },
                     );

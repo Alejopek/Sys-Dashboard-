@@ -1,7 +1,12 @@
 //! Hardware pages share a card layout and a responsive grid of interactive tiles.
+mod composition;
 mod cpu;
+mod gpu;
 mod memory;
 mod network;
+mod system;
+
+pub(super) use system::MachineInfo;
 
 use crate::app::{Icon, Summary, with_alpha};
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
@@ -23,6 +28,7 @@ fn stat(
         level,
         samples: vec![],
         page: None,
+        locked: false,
     }
 }
 
@@ -31,6 +37,17 @@ fn grid(
     n: usize,
     min_width: f32,
     height: f32,
+    paint: impl FnMut(usize, Rect, &egui::Response),
+) {
+    grid_with(ui, n, min_width, height, egui::Sense::hover(), paint);
+}
+
+fn grid_with(
+    ui: &mut egui::Ui,
+    n: usize,
+    min_width: f32,
+    height: f32,
+    sense: egui::Sense,
     mut paint: impl FnMut(usize, Rect, &egui::Response),
 ) {
     if n == 0 {
@@ -54,11 +71,7 @@ fn grid(
                 (i / columns) as f32 * (height + 10.),
             );
         let r = Rect::from_min_size(pos, Vec2::new(width, height));
-        let resp = ui.interact(
-            r,
-            ui.scope_id().with(egui::IdSalt::new(i)),
-            egui::Sense::hover(),
-        );
+        let resp = ui.interact(r, ui.scope_id().with(egui::IdSalt::new(i)), sense);
         paint(i, r, &resp);
     }
 }

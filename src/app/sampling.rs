@@ -1,47 +1,31 @@
 use super::{
-    App, Duration, GpuSample, HashSet, Instant, ProcessRow, Sample, System, VecDeque, battery_info,
-    database, gpu_clock, meminfo_value, network_probe, process_program, tr,
+    App, Battery, Duration, Flow, HashSet, Instant, ProcessRow, Sample, System, VecDeque, database,
+    hardware::{memory::Composition, push},
+    network_probe, process_program, tr,
 };
 
 impl App {
-    pub(super) fn refresh_gpu(&mut self) {
-        self.gpus.refresh(true);
-        self.gpu_samples = self
-            .gpus
-            .iter()
-            .map(|gpu| GpuSample {
-                name: gpu
-                    .model()
-                    .or(gpu.vendor())
-                    .unwrap_or(tr("GPU desconocida", "Unknown GPU"))
-                    .to_owned(),
-                usage: gpu.usage(),
-                used_memory: gpu.used_memory(),
-                total_memory: gpu.total_memory(),
-            })
-            .collect();
-        let gpu_usage = self
-            .gpu_samples
-            .iter()
-            .filter_map(|g| g.usage)
-            .next()
-            .unwrap_or(0.);
-        self.gpu_history.push_back(gpu_usage);
-        if self.gpu_samples.iter().all(|g| g.usage.is_none())
-            && let Some(mhz) = gpu_clock()
-        {
-            self.gpu_frequency.push_back(mhz);
-        } else {
-            self.gpu_frequency.clear();
-        }
-        for h in [&mut self.gpu_history, &mut self.gpu_frequency] {
-            if h.len() > 120 {
-                h.pop_front();
-            }
-        }
+    /// Core temperatures and RAPL counters. Only the CPU and GPU pages ask for them.
+    pub(super) fn refresh_cpu_sensors(&mut self) {
+        self.cpu_sensors.refresh();
+        push(&mut self.temperature_history, self.cpu_sensors.temperature);
+        push(&mut self.watts_history, self.cpu_sensors.watts);
+    }
+    pub(super) fn refresh_gpus(&mut self) {
+        self.gpus.refresh((
+            self.cpu_sensors.temperature,
+            self.cpu_sensors.graphics_watts,
+        ));
     }
     pub(super) fn refresh(&mut self) {
-        self.battery = battery_info();
+        self.battery = Battery::read(std::path::Path::new("/sys/class/power_supply"));
+        push(
+            &mut self.battery_history,
+            self.battery.as_ref().and_then(|b| match b.flow {
+                Flow::Idle => Some(0.),
+                _ => b.watts,
+            }),
+        );
         self.load = System::load_average().ok();
         while let Some(network_probe::Reading {
             ping,
@@ -147,6 +131,17 @@ impl App {
             })
             .collect();
         let active_pids: HashSet<_> = self.process_rows.iter().map(ProcessRow::identity).collect();
+        self.process_tree.invalidate();
+        self.process_groups.invalidate();
+        self.process_tree
+            .expanded
+            .retain(|id| active_pids.contains(id));
+        self.process_tree
+            .collapsed
+            .retain(|key| active_pids.contains(key));
+        self.followed_process = self
+            .followed_process
+            .filter(|key| active_pids.contains(key));
         let total_memory = self.system.total_memory().max(1) as f32;
         for process in &self.process_rows {
             let history = self.process_history.entry(process.identity()).or_default();
@@ -161,7 +156,7 @@ impl App {
             cpu,
             ram_used: used,
             ram_total: total,
-            cache: meminfo_value("Cached").unwrap_or(0),
+            composition: Composition::read().unwrap_or_default(),
             down,
             up,
         };

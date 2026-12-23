@@ -15,26 +15,36 @@ mod database;
 mod drawer;
 mod feedback;
 mod format;
+mod hardware;
 mod icons;
 mod liquid;
 mod network_probe;
 mod palette;
+mod process_columns;
+mod process_groups;
+mod process_icons;
+mod process_pills;
+mod process_tree;
 mod processes;
 mod sampling;
 mod sensors;
 mod settings;
+mod shapes;
 mod shell;
 mod theme;
+pub(super) mod tray;
 mod views;
 mod widgets;
 
 use charts::{
-    ChartUnits, chart, chart_height, chart_scaled, draw_chart, history_chart, process_history_chart,
+    ChartUnits, ceiling, chart, chart_height, chart_scaled, draw_chart, draw_chart_with_height,
+    history_chart, process_history_chart,
 };
 use clock::clock_widget;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use feedback::{Cue, age, spring};
 use format::{average, bytes, compact_bytes, format_duration, speed};
+use hardware::battery::{Battery, Flow};
 use icons::{Icon, icon, paint_icon};
 use palette::{
     Palette, accent, amber, apply_egui_palette, blue, glass, glass_border, glass_strong, heat,
@@ -43,21 +53,42 @@ use palette::{
 };
 use processes::{ProcessScale, process_header, process_row};
 use rusqlite::Connection;
-use sensors::{battery_info, gpu_clock, meminfo_value, process_program, thread_count};
+use sensors::{process_program, thread_count};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant, SystemTime},
 };
-use sysinfo::{Components, Disks, Gpus, Networks, System, Users};
+use sysinfo::{Disks, Networks, System, Users};
 use widgets::{Summary, area, paint_glass_surface, panel_icon, reveal};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Page {
     General,
     Cpu,
     Memory,
     Network,
     Processes,
+    Gpu,
+    System,
+}
+impl Page {
+    /// Stable number for SQLite and the command line, independent of the sidebar order.
+    fn id(self) -> usize {
+        self as usize
+    }
+    fn from_id(id: usize) -> Option<Self> {
+        [
+            Self::General,
+            Self::Cpu,
+            Self::Memory,
+            Self::Network,
+            Self::Processes,
+            Self::Gpu,
+            Self::System,
+        ]
+        .get(id)
+        .copied()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,18 +128,11 @@ impl ProcessRow {
         (self.pid, self.started)
     }
 }
-#[derive(Clone)]
-struct GpuSample {
-    name: String,
-    usage: Option<f32>,
-    used_memory: Option<u64>,
-    total_memory: Option<u64>,
-}
 struct Sample {
     cpu: f32,
     ram_used: f64,
     ram_total: f64,
-    cache: u64,
+    composition: hardware::memory::Composition,
     down: u64,
     up: u64,
 }
@@ -117,7 +141,15 @@ pub(super) struct App {
     panel: settings::Panel,
     paused: bool,
     suspended: bool,
-    battery: (Option<u8>, bool),
+    battery: Option<Battery>,
+    /// Battery power in watts, whatever its direction.
+    battery_history: VecDeque<f32>,
+    cpu_sensors: hardware::cpu::CpuSensors,
+    temperature_history: VecDeque<f32>,
+    watts_history: VecDeque<f32>,
+    system_info: views::MachineInfo,
+    tray: Option<tray::Tray>,
+    boot: u64,
     load: Option<sysinfo::LoadAvg>,
     physical_cores: usize,
     probe: network_probe::Probe,
@@ -140,8 +172,7 @@ pub(super) struct App {
     system: System,
     networks: Networks,
     disks: Disks,
-    gpus: Gpus,
-    components: Components,
+    gpus: hardware::gpu::Gpus,
     users: Users,
     db: Connection,
     sample: Sample,
@@ -156,10 +187,14 @@ pub(super) struct App {
     sidebar_collapsed: Option<bool>,
     logo: egui::TextureHandle,
     cpu_history_detail: VecDeque<f32>,
-    gpu_history: VecDeque<f32>,
-    gpu_frequency: VecDeque<f32>,
     download_history: VecDeque<f32>,
     upload_history: VecDeque<f32>,
+    process_tree: process_tree::ProcessTree,
+    process_groups: process_groups::ProcessGroups,
+    process_motion: Option<Instant>,
+    process_category: process_tree::Category,
+    process_icons: process_icons::ProcessIcons,
+    followed_process: Option<(u32, u64)>,
     process_rows: Vec<ProcessRow>,
     process_sort: ProcessSort,
     process_descending: bool,
@@ -168,7 +203,6 @@ pub(super) struct App {
     process_drawer_open: bool,
     drawer_opened_at: Option<Instant>,
     process_history: HashMap<(u32, u64), VecDeque<(f32, f32)>>,
-    gpu_samples: Vec<GpuSample>,
     ping_ms: Option<f32>,
     jitter_ms: Option<f32>,
     interfaces: Vec<String>,
@@ -177,6 +211,26 @@ pub(super) struct App {
 impl App {
     fn scheme_for(&self, index: usize, light: bool) -> Palette {
         palette::resolve(self.scheme, index, light)
+    }
+    /// Integrated graphics stay hidden until the user asks for them.
+    fn gpu_visible(&self) -> bool {
+        self.prefs.gpu || self.gpus.has_dedicated()
+    }
+    fn uptime(&self) -> u64 {
+        if self.boot == 0 {
+            return 0;
+        }
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs().saturating_sub(self.boot))
+    }
+    fn save_prefs(&mut self) {
+        if let Err(e) = self.prefs.save(&mut self.db, self.sound) {
+            self.error = Some(e.to_string());
+        }
+    }
+    pub(super) fn open_page(&mut self, page: Page) {
+        self.page = page;
     }
     pub(super) fn new(ctx: &egui::Context) -> Self {
         let mut fonts = egui::FontDefinitions::default();
@@ -212,8 +266,7 @@ impl App {
         let networks = Networks::new_with_refreshed_list().expect("No se pudo leer la red");
         let disks =
             Disks::new_with_refreshed_list().unwrap_or_else(|_| Disks::new().expect("Discos"));
-        let gpus = Gpus::new().expect("GPU");
-        let components = Components::new().expect("Sensores");
+        let sys = std::path::Path::new("/sys");
         let users =
             Users::new_with_refreshed_list().unwrap_or_else(|_| Users::new().expect("Usuarios"));
         let db = database::open();
@@ -232,7 +285,14 @@ impl App {
             panel: Default::default(),
             paused: false,
             suspended: false,
-            battery: (None, false),
+            battery: None,
+            battery_history: VecDeque::new(),
+            cpu_sensors: hardware::cpu::CpuSensors::discover(sys),
+            temperature_history: VecDeque::new(),
+            watts_history: VecDeque::new(),
+            system_info: Default::default(),
+            tray: None,
+            boot: System::boot_time().unwrap_or(0),
             load: None,
             physical_cores: System::physical_core_count().unwrap_or(0),
             probe: network_probe::Probe::start(),
@@ -255,15 +315,14 @@ impl App {
             system,
             networks,
             disks,
-            gpus,
-            components,
+            gpus: hardware::gpu::Gpus::discover(sys),
             users,
             db,
             sample: Sample {
                 cpu: 0.,
                 ram_used: 0.,
                 ram_total: 0.,
-                cache: 0,
+                composition: Default::default(),
                 down: 0,
                 up: 0,
             },
@@ -274,14 +333,18 @@ impl App {
             last_saved: Instant::now(),
             memory_view: false,
             error: None,
-            page: settings::pages()[prefs.start].0,
+            page: Page::from_id(prefs.start).unwrap_or(Page::General),
             sidebar_collapsed: None,
             logo: liquid::load_logo(ctx),
             cpu_history_detail: VecDeque::new(),
-            gpu_history: VecDeque::new(),
-            gpu_frequency: VecDeque::new(),
             download_history: VecDeque::new(),
             upload_history: VecDeque::new(),
+            process_tree: Default::default(),
+            process_groups: Default::default(),
+            process_motion: None,
+            process_category: Default::default(),
+            process_icons: Default::default(),
+            followed_process: None,
             process_rows: vec![],
             process_sort: ProcessSort::Cpu,
             process_descending: true,
@@ -290,7 +353,6 @@ impl App {
             process_drawer_open: false,
             drawer_opened_at: None,
             process_history: HashMap::new(),
-            gpu_samples: vec![],
             ping_ms: None,
             jitter_ms: None,
             interfaces: network_probe::interface_addresses(),

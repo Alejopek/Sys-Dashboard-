@@ -1,10 +1,137 @@
 use super::{
-    App, Color32, Duration, Instant, Pos2, ProcessScale, Rect, Stroke, Vec2, accent, bytes,
+    App, Color32, Duration, Instant, Pos2, ProcessScale, Rect, Stroke, Vec2, accent, area, bytes,
     compact_bytes, egui, format_duration, heat, liquid, muted, primary, process_history_chart,
     purple, secondary, tertiary, tr, with_alpha,
 };
 
 impl App {
+    /// Kept outside the virtual list so filtering or collapsing a parent never hides the target.
+    pub(super) fn followed_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(key) = self.followed_process else {
+            return;
+        };
+        let Some(row) = self.process_rows.iter().find(|r| r.identity() == key) else {
+            return;
+        };
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.), egui::Sense::hover());
+        ui.add_space(6.);
+        if ui.is_sizing_pass() || !ui.is_rect_visible(rect) {
+            return;
+        }
+
+        let id = ui.scope_id().with(egui::IdSalt::new(("followed", key)));
+        let stop =
+            Rect::from_center_size(rect.right_center() - Vec2::new(27., 0.), Vec2::splat(38.));
+        let open = rect.with_max_x(stop.left() - 4.);
+        let details = ui
+            .interact(open, id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let close = ui
+            .interact(
+                stop,
+                id.with(egui::IdSalt::new("stop")),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let open_label = tr("Abrir detalles del proceso", "Open process details");
+        let close_label = tr("Dejar de seguir", "Unfollow");
+        details.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), open_label)
+        });
+        close.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), close_label)
+        });
+        let hover = follow_hover(ui, &details, self.prefs.reduce);
+        let dismiss = follow_hover(ui, &close, self.prefs.reduce);
+        let p = ui.painter_at(rect);
+        let tint = tertiary();
+        p.rect_filled(
+            rect,
+            18.,
+            primary().lerp_to_gamma(tint, 0.12 + 0.06 * hover),
+        );
+        p.rect_stroke(
+            rect,
+            18.,
+            Stroke::new(1., with_alpha(tint, (78. + 120. * hover) as u8)),
+            egui::StrokeKind::Inside,
+        );
+        let eye = rect.left_center() + Vec2::new(27., 0.);
+        follow_mark(&p, eye, tint, hover);
+        let start = eye.x + 24.;
+        let mid = eye.y;
+        let cpu_x = stop.left() - 183.;
+        let plot_width = ((cpu_x - start - 196.) * 0.65).clamp(0., 160.);
+        let show_plot = plot_width >= 64.;
+        let name_end = cpu_x - 12. - if show_plot { plot_width + 28. } else { 0. };
+        let mut name = egui::text::LayoutJob::simple_singleline(
+            row.name.clone(),
+            egui::FontId::proportional(15.),
+            secondary(),
+        );
+        name.wrap = egui::text::TextWrapping::truncate_at_width((name_end - start).max(1.));
+        p.galley(Pos2::new(start, mid - 18.), p.layout_job(name), secondary());
+        p.text(
+            Pos2::new(start, mid + 10.),
+            egui::Align2::LEFT_CENTER,
+            trf!("Siguiendo · PID {}", "Following · PID {}", row.pid),
+            egui::FontId::proportional(12.),
+            tint,
+        );
+        if show_plot && let Some(history) = self.process_history.get(&key) {
+            let count = history.len().min(40);
+            let samples = history.iter().skip(history.len() - count);
+            let peak = samples.clone().map(|v| v.0).fold(3., f32::max);
+            let mut points = [Pos2::ZERO; 40];
+            for (i, sample) in samples.enumerate() {
+                let x = cpu_x - 22. - plot_width * (count - 1 - i) as f32 / 39.;
+                points[i] = Pos2::new(x, mid + 13. - 27. * sample.0 / peak);
+            }
+            area(&p, &points[..count], mid + 15., tint);
+        }
+        for (x, label, value) in [
+            (cpu_x, "CPU", format!("{:.1}%", row.cpu)),
+            (cpu_x + 77., "RAM", bytes(row.memory)),
+        ] {
+            p.text(
+                Pos2::new(x, mid - 10.),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(11.),
+                muted(),
+            );
+            p.text(
+                Pos2::new(x, mid + 9.),
+                egui::Align2::LEFT_CENTER,
+                value,
+                egui::FontId::monospace(14.),
+                secondary(),
+            );
+        }
+        p.circle_filled(
+            stop.center(),
+            17. + 2. * dismiss,
+            with_alpha(tint, (23. + 55. * dismiss) as u8),
+        );
+        for y in [-5., 5.] {
+            let delta = Vec2::new(5., y);
+            p.line_segment(
+                [stop.center() - delta, stop.center() + delta],
+                Stroke::new(1.7, secondary()),
+            );
+        }
+        if close.on_hover_text(close_label).clicked() {
+            self.followed_process = None;
+            ui.ctx().request_repaint();
+        } else if details.on_hover_text(open_label).clicked() {
+            self.selected_process = Some(key);
+            self.confirm = None;
+            self.process_drawer_open = true;
+            self.drawer_opened_at = Some(Instant::now());
+        }
+    }
+
     pub(super) fn draw_process_drawer(&mut self, ctx: &egui::Context, viewport: Rect) {
         let backdrop_id = egui::Id::NULL.with(egui::IdSalt::new("process-drawer-backdrop"));
         let drawer_area_id = egui::Id::NULL.with(egui::IdSalt::new("process-drawer-area"));
@@ -137,11 +264,11 @@ impl App {
                     egui::UiBuilder::new()
                         .max_rect(content_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min))
-                        .id_salt(("process-drawer-content", row.pid)),
+                        .id_salt(("process-drawer-content", row.identity())),
                 );
                 panel.set_clip_rect(content_rect);
                 egui::ScrollArea::vertical()
-                    .id_salt(("process-body", row.pid))
+                    .id_salt(("process-body", row.identity()))
                     .auto_shrink([false, false])
                     .show(&mut panel, |panel| {
                         panel.scope(|ui| {
@@ -319,11 +446,89 @@ impl App {
                             }
                         });
                     });
+                let follow_rect = action_rect.with_max_x(action_rect.left() + 142.);
+                let action_rect = action_rect.with_min_x(follow_rect.right() + 10.);
+                if !ui.is_sizing_pass() && ui.is_rect_visible(follow_rect) {
+                    let active = self.followed_process == Some(row.identity());
+                    let title = if active {
+                        tr("Dejar de seguir", "Unfollow")
+                    } else {
+                        tr("Seguir", "Follow")
+                    };
+                    let enabled = self.process_drawer_open && action_alpha >= 0.95;
+                    let id = ui
+                        .scope_id()
+                        .with(egui::IdSalt::new(("follow", row.identity())));
+                    let response = ui.interact(
+                        follow_rect,
+                        id,
+                        if enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, enabled, active, title)
+                    });
+                    let hover = follow_hover(ui, &response, self.prefs.reduce);
+                    let progress = if self.prefs.reduce {
+                        active as u8 as f32
+                    } else {
+                        ui.ctx().animate_bool_with_time(
+                            id.with(egui::IdSalt::new("active")),
+                            active,
+                            0.18,
+                        )
+                    };
+                    let mut p = ui.painter_at(follow_rect);
+                    p.set_opacity(action_alpha);
+                    let tint = tertiary();
+                    let fg = if active { primary() } else { tint };
+                    p.rect_filled(
+                        follow_rect,
+                        14. + 6. * hover,
+                        with_alpha(tint, (35. + hover * 24.) as u8).lerp_to_gamma(tint, progress),
+                    );
+                    p.rect_stroke(
+                        follow_rect,
+                        14. + 6. * hover,
+                        Stroke::new(1., with_alpha(tint, (95. + hover * 140.) as u8)),
+                        egui::StrokeKind::Inside,
+                    );
+                    follow_mark(
+                        &p,
+                        follow_rect.left_center() + Vec2::new(21., 0.),
+                        fg,
+                        hover,
+                    );
+                    p.text(
+                        follow_rect.center() + Vec2::new(13., 0.),
+                        egui::Align2::CENTER_CENTER,
+                        title,
+                        egui::FontId::proportional(14.),
+                        fg,
+                    );
+                    if enabled
+                        && response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(if active {
+                                title
+                            } else {
+                                tr("Fijar en la vista de procesos", "Pin in the Processes view")
+                            })
+                            .clicked()
+                    {
+                        self.followed_process = (!active).then_some(row.identity());
+                        self.confirm = None;
+                        ui.ctx().request_repaint();
+                    }
+                }
                 let mut footer = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(action_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min))
-                        .id_salt(("process-drawer-action", row.pid)),
+                        .id_salt(("process-drawer-action", row.identity())),
                 );
                 footer.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.scope(|ui| {
@@ -339,7 +544,7 @@ impl App {
                         }
                         if ui
                             .add_sized(
-                                [action_size.x, action_size.y],
+                                [action_rect.width(), action_rect.height()],
                                 egui::Button::new(
                                     egui::RichText::new(if self.prefs.readonly {
                                         tr("Solo lectura", "Read-only")
@@ -393,6 +598,27 @@ impl App {
     }
 }
 
+fn follow_hover(ui: &egui::Ui, response: &egui::Response, reduce: bool) -> f32 {
+    let highlight = response.hovered() || response.has_focus();
+    if reduce {
+        highlight as u8 as f32
+    } else {
+        ui.ctx()
+            .animate_bool_with_time(response.id, highlight, 0.15)
+    }
+}
+
+fn follow_mark(p: &egui::Painter, at: Pos2, color: Color32, hover: f32) {
+    p.circle_stroke(at, 7. + hover, Stroke::new(1.6, color));
+    p.circle_filled(at, 2.5 + hover, color);
+    for offset in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+        p.line_segment(
+            [at + offset * 6., at + offset * (10. + hover)],
+            Stroke::new(1.5, color),
+        );
+    }
+}
+
 fn process_detail_chip(ui: &mut egui::Ui, width: f32, label: &str, value: String, color: Color32) {
     let size = Vec2::new(width.max(72.), 68.);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -434,4 +660,82 @@ fn detail_section(ui: &mut egui::Ui, title: &str, value: &str) {
             .color(secondary())
             .size(12.),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{ProcessRow, install_palette, palette, settings};
+
+    #[test]
+    fn follow_in_readonly_mode_reopens_only_the_same_process() {
+        let ctx = egui::Context::default();
+        let previous = (settings::current(), settings::paused(), palette());
+        let mut app = App::new(&ctx);
+        app.prefs.reduce = true;
+        app.prefs.readonly = true;
+        settings::activate(app.prefs, false);
+        app.process_rows.push(ProcessRow {
+            pid: 123,
+            started: 42,
+            name: "Example".into(),
+            parent: None,
+            command: String::new(),
+            executable: String::new(),
+            owner: String::new(),
+            status: String::new(),
+            threads: std::cell::OnceCell::from(1),
+            cpu: 8.,
+            memory: 1024,
+            read: 0,
+            written: 0,
+            runtime: 1,
+        });
+        let key = app.process_rows[0].identity();
+        app.selected_process = Some(key);
+        app.process_drawer_open = true;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(760., 600.));
+        let click = |app: &mut App, pos| {
+            for down in [None, None, Some(true), Some(false)] {
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if let Some(pressed) = down {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    });
+                }
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(580.);
+                        app.followed_bar(ui);
+                        app.draw_process_drawer(&ctx, screen);
+                    },
+                );
+                output.textures_delta.clear();
+            }
+        };
+        click(&mut app, Pos2::new(443., 552.));
+        assert_eq!(app.followed_process, Some(key));
+        click(&mut app, Pos2::new(90., 225.));
+        assert!(!app.process_drawer_open);
+        click(&mut app, Pos2::new(90., 28.));
+        assert_eq!(app.selected_process, Some(key));
+        assert!(app.process_drawer_open);
+        click(&mut app, Pos2::new(90., 225.));
+        app.process_rows[0].started += 1;
+        click(&mut app, Pos2::new(90., 28.));
+        assert!(!app.process_drawer_open);
+        app.process_rows[0].started -= 1;
+        click(&mut app, Pos2::new(553., 28.));
+        assert_eq!(app.followed_process, None);
+        settings::activate(previous.0, previous.1);
+        install_palette(previous.2, previous.0.palette);
+    }
 }
