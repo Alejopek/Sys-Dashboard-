@@ -6,7 +6,7 @@ A fast, native system monitor for Linux. See what your computer is doing, from e
 
 ## What you get
 
-- **Overview**: live CPU chart, per-minute CPU and RAM history, clock, battery and the busiest processes.
+- **Overview**: CPU and RAM from the last minute to the last 30 days on one chart, plus battery, clock and the busiest processes.
 - **CPU**: usage, clock and temperature of every core, load averages and package power in watts once you allow it.
 - **GPU**: activity, clock, temperature, power and VRAM of each card. Integrated graphics stay hidden until you ask for them.
 - **Memory and disks**: RAM and swap charts, what fills the memory, and your mounts.
@@ -21,6 +21,7 @@ A fast, native system monitor for Linux. See what your computer is doing, from e
 - **Language and clock**: English or Spanish, 12 or 24 hours, with optional seconds.
 - **Shortcuts**: record your own under **Settings → General → Keyboard shortcuts**.
 - **Privacy**: hide command-line arguments, or switch to read-only so nothing can be ended.
+- **History**: choose how long measurements are kept, from one day to forever, under **Settings → Monitor**.
 - **Calm**: reduce motion, mute sounds, and pause sampling when the window is not focused.
 
 ## Install

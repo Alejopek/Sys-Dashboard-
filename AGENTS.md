@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.7.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
+Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.8.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
 
 For workflow and conventions, see [CONTRIBUTING.md](CONTRIBUTING.md). For design details, data flow, and extension recipes, see [docs/architecture.md](docs/architecture.md). Release steps live in [docs/releasing.md](docs/releasing.md).
 
@@ -52,7 +52,7 @@ User-local install (separate from system packaging):
 7. **SQLite persistence** ([src/app/database.rs](src/app/database.rs)):
    - `#[cfg(test)]` always opens an in-memory database—never touch a real user DB in tests.
    - At runtime, data lives in `<data_local_dir>/sys-dashboard/database.sqlite` (fallback: `std::env::temp_dir()`) with one-time copy migration from legacy `<config_dir>/{dashboard,Sys Dashboard}/database.sqlite`, falling back to in-memory on open failure.
-   - CPU/RAM history rows persist every 60 s while not suspended. Settings keys are integers; `Preferences::load` must ignore out-of-range values and retain defaults (`start` is a stable `Page::id()`, `tray` ∈ `0..=2`, `rate` ∈ `0..3` for `[3000, 1000, 500]` ms, `ram_limit` ∈ `0..=50` where `0` = auto).
+   - CPU/RAM minute averages persist every 60 s while not suspended. Rows are deleted only by `database::prune` with `prefs.retention`, which defaults to forever. Shortening it must keep the explicit confirmation. The indices of `history::RANGES` and `history::RETENTION` are persisted: append, never reorder. Settings keys are integers; `Preferences::load` must ignore out-of-range values and retain defaults (`start` is a stable `Page::id()`, `tray` ∈ `0..=2`, `rate` ∈ `0..3` for `[3000, 1000, 500]` ms, `ram_limit` ∈ `0..=50` where `0` = auto).
 8. **Localization**: all user-facing strings use `tr(es, en)` or `trf!(es, en, ...)` with Spanish first and English second. Keep both languages concise and aligned.
 9. **Graphics & theming**:
    - `clear_color` returns `[0., 0., 0., 0.]` for compositor transparency; `raw_input_hook` caps `max_texture_side` to `2048`.

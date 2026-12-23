@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the current implementation of **SysDash** (`sys-dashboard` `1.7.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
+This document describes the current implementation of **SysDash** (`sys-dashboard` `1.8.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
 
 ## System Overview
 
@@ -39,7 +39,10 @@ flowchart LR
 | `src/app/shapes.rs` | Scalloped badges, liquid fills, thermometers, tick dials, chips and the 30 fps `settle` easing |
 | `src/app/network_probe.rs` | Detached worker thread polling `ping` and `ip` every 5 s, only while the Network page is open, over a bounded `sync_channel(1)` |
 | `src/app/database.rs` | SQLite path resolution, legacy config-dir copy migration, schema creation, `stats` and `settings` queries (in-memory under `#[cfg(test)]` or open failure) |
-| `src/app/dashboard.rs` | Overview page: 4 summary cards (CPU, Memory, Download, Battery or Process count), live CPU chart, SQLite history chart, Top 5 processes |
+| `src/app/dashboard.rs` | Overview page: 4 summary cards (CPU, Memory, Download, Battery or Process count), the Activity panel, Top 5 processes |
+| `src/app/activity.rs` | Activity panel: one CPU and RAM chart, the range ribbon, the zoom between ranges and the drawings that stand for spans of time |
+| `src/app/history.rs` | Live CPU/RAM ring (15 min), stored minutes for longer ranges, grouping into averages and peaks, and the `RANGES` and `RETENTION` stops |
+| `src/app/settings/retention.rs` | Retention timeline in the Monitor tab and its delete confirmation |
 | `src/app/views.rs` | Shared `stat()`, responsive `grid()`, and `tile()` helpers for hardware pages |
 | `src/app/views/cpu.rs` | CPU page: load, temperature and power cards, per-core tiles with thermometer, activity and power/temperature charts, button that reveals a hidden GPU |
 | `src/app/views/gpu.rs` | GPU page: activity die and dial, clock, temperature, power and VRAM for each card |
@@ -84,7 +87,7 @@ flowchart LR
    - Resolves the Caelestia scheme path and modification timestamp, and parses it if present.
    - Registers the `theme::Ink` plugin on `egui::Context`.
    - Initializes `sysinfo::{System, Networks, Disks, Users}` and discovers `hardware::{cpu::CpuSensors, gpu::Gpus}` (calling `new_with_refreshed_list()` for networks, disks, and users, with empty fallback for disks/users).
-   - Opens SQLite (`database::open()`), loads `light`, `sound`, up to 100 `stats` rows, and `Preferences`, then activates thread-local preferences and palette and applies `egui::Visuals`.
+   - Opens SQLite (`database::open()`), loads `light`, `sound`, the `stats` rows of the last 15 minutes, and `Preferences`, then activates thread-local preferences and palette and applies `egui::Visuals`.
    - Spawns `network_probe::Probe::start()` and performs one initial `network_probe::interface_addresses()` read.
    - Loads `assets/logo.png` as a linear texture handle and sets the initial page to `Page::from_id(prefs.start)`, or to the page in `--page=<id>`.
    - Sets `last_tick = Instant::now() - Duration::from_secs(2)` with empty `sample_times`, ensuring the first frame collects an immediate sample.
@@ -121,8 +124,8 @@ flowchart LR
 | Battery | `Battery::read()` (one `uevent` read per supply) per tick | `battery_history` (120, watts) | Adds several packs, derives watts from current × voltage when needed, ignores peripherals; falls back to the Process count card if absent |
 | Processes | `refresh_processes_specifics(All, true, ...)` per tick (`UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`, `.without_tasks()`) | `process_rows`, `process_history` `(cpu%, ram%)` (120 per identity) | Threads excluded (`thread_kind().is_none()`); CPU normalized by logical core count |
 | Process thread count | `sensors::thread_count(pid)` reading `/proc/<pid>/stat` (18th whitespace token after last `)`, field 20) | Lazy `OnceCell<usize>` per `ProcessRow` | Read only for visible rows, open drawer, or explicit `Threads` sort; defaults to `1` on read error |
-| Long-term history | Saved to SQLite `stats` every `60 s` while not suspended | `history` (latest 100 rows) | Plotted as `(CPU, RAM%)` with fixed 60 s spacing |
-| SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Monitor settings tab shows CPU% and MiB |
+| CPU and RAM history | Each tick goes to the live ring. The average of each minute goes to SQLite `stats` while not suspended | `activity.history` (15 min) | Ranges up to 15 min read the ring and longer ones query `stats` when the range changes or a minute is saved. About 180 points with average and peak. A silence over 150 s breaks the line |
+| SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Shown next to the refresh rate in the Monitor tab |
 
 ### Tray and resident mode
 
@@ -162,7 +165,7 @@ The drawer can pin one process to the top of the page until it exits or the user
 5. **Privacy and termination safeguards.** When `prefs.private` is enabled, `sampling.rs` omits `.with_cmd(...)`, `settings.rs` clears `process_filter`, existing `row.command` strings, and resets `ProcessSort::Arguments` to `ProcessSort::Cpu`, the Command sort pill is hidden, and the drawer displays "Hidden for privacy". Process termination is disabled when `prefs.readonly` or `suspended`, and defaults to a two-click confirmation within `4 s` tied to `(pid, start_time)`.
 6. **Non-overlapping radial theme reveal (`theme::Ink`).** `set_light` defers palette mutation via `theme_pending` instead of changing colors mid-frame. `Ink` snapshots `out.shapes`, re-lays out text galleys from `galley.job` in `on_end_pass` (avoiding stale font-atlas UVs), and clips tessellated triangles against a shared 96-sided radial mask. Whole shapes, batches and triangles outside the moving boundary take fast paths. The old and new regions are complementary so translucent glass composites once. Run `cargo test --release --locked benchmark_gallery -- --ignored --nocapture` to measure CPU time and geometry counts. Any viewport resize cancels the active reveal.
 7. **Continuous elastic geometry and damped spring stability.** `SidebarMotion` is an analytical damped spring (`ω = 16`, decay `10`, `dt` clamped to `<= 1.0 s`) that preserves velocity on mid-flight reversal and snaps at `|delta| < 0.001 && |velocity| < 0.035`. `liquid::frame` clamps the active-tab center inside the rail so inner seam coordinates remain monotonic even if a compositor shrinks the window below `760×600`.
-8. **Real-time chart spacing.** When `sample_interval_seconds == 1` (live charts), `settings::timeline::{time_fraction, span}` compute positions from real recorded `Instant`s so changing between `3 s`, `1 s`, and `0.5 s` keeps horizontal spacing proportional to elapsed time. SQLite history charts (`sample_interval_seconds == 60`) use uniform spacing.
+8. **Real-time chart spacing.** When `sample_interval_seconds == 1` (live charts), `settings::timeline::{time_fraction, span}` compute positions from real recorded `Instant`s so changing between `3 s`, `1 s`, and `0.5 s` keeps horizontal spacing proportional to elapsed time. The Activity panel does not use them: its points carry Unix times.
 9. **Virtualized process table.** `processes_page` calculates visible `[start..end]` indices from `ui.clip_rect()` and fixed row `stride`, adding spacer gaps above/below so offscreen rows allocate no widgets and trigger no `/proc/<pid>/stat` thread reads (unless sorting by `Threads`).
 10. **Bounded time-series buffers and fault-tolerant DB.** All in-memory history vectors are capped (`30`/`48`/`60`/`100`/`120`). `database::open()` never panics on disk failure (falls back to in-memory SQLite), and `Preferences::load()` ignores invalid/out-of-range values per field.
 
@@ -218,6 +221,7 @@ CREATE TABLE IF NOT EXISTS stats (
     ram REAL,
     timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS stats_time ON stats(timestamp);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -304,7 +308,7 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 - **Linux-specific collectors**: `sensors.rs` reads `/proc` and `/sys` directly, and `network_probe.rs` / `feedback.rs` invoke `ip`, `ping`, `pw-play`, and `paplay` with no cross-platform abstraction.
 - **Synchronous initial interface lookup**: `App::new` calls `network_probe::interface_addresses()` once on the UI thread before the periodic worker takes over.
 - **Hardcoded ping target**: `ping_stats()` probes `1.1.1.1` (2 ICMP packets, 1 s timeout every 5 s). Offline or ICMP-filtered environments display `N/A` and clear latency/jitter history.
-- **Unbounded `stats` table on disk**: A row is appended every 60 s while running and not suspended. Only the startup `SELECT ... ORDER BY id DESC LIMIT 100` query bounds in-memory history.
+- **`stats` grows by default**: A row is appended every 60 s while running and not suspended, about 37 MB a year with its index. `prefs.retention` limits it and starts at `Forever`, so nothing is deleted until the user chooses a period.
 - **Sensor coverage depends on the driver**: AMD CPUs have no per-core temperature, Intel integrated graphics share the package sensor, and `nouveau` reports little more than temperature.
 - **Untested hardware paths**: AMD and NVIDIA readers are covered by fixtures, not by real cards.
 - **Shared RSS is separate from composition**: the composition counts physical pages once, while process and application rows add resident memory.
