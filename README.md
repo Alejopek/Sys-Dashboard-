@@ -1,8 +1,8 @@
 # SysDash
 
-A native Linux desktop system monitor written in Rust with a Material You-inspired fluid glass interface. It supports light and dark modes, English and Spanish UI, and optional Caelestia color matching with a built-in fallback.
+A native Linux desktop system monitor written in Rust with a Material You-inspired fluid glass interface. It supports light and dark modes, English and Spanish UI, and colors from Caelestia, your wallpaper or 20 built-in themes.
 
-Open **Settings → Appearance → Active palette** to preview 20 themes in light or dark mode. Your choice is saved locally. Choose **Caelestia** to follow the system scheme automatically, or **SysDash** for the original colors. Caelestia uses SysDash colors when the scheme is unavailable.
+Open **Settings → Appearance → Active palette** to preview 20 themes in light or dark mode. Your choice is saved locally. Choose **Caelestia** to follow the system scheme automatically, or **SysDash** for the original colors. **Material You** generates a palette from your wallpaper or a color you pick, with the nine schemes of [matugen](https://github.com/InioX/matugen). It uses the same color engine, so matugen does not need to be installed. Caelestia uses SysDash colors when the scheme is unavailable.
 
 The catalog adapts colors from [Tinted Theming](https://github.com/tinted-theming/schemes), GNOME Adwaita and KDE Breeze. Dracula and Monokai include custom light variants.
 
@@ -47,8 +47,10 @@ Open **Sys Dashboard** from your application launcher, run `sys-dashboard` (AUR)
 
 ## Notes
 
-- **Shortcuts**: `Ctrl + ,` toggles Settings, `Ctrl + P` pauses sampling, and `Esc` closes the active drawer or dialog.
-- **Optional tools**: `pw-play` or `paplay` for interface sounds; `ip` and `ping` for interface listing and latency checks.
+- **Shortcuts**: `Ctrl + ,` toggles Settings, `Ctrl + P` pauses sampling, `Ctrl + F` searches processes and `Ctrl + 1` to `7` change page. Change any of them in **Settings → General → Keyboard shortcuts**. `Esc` closes the active drawer or dialog.
+- **Updates**: **Settings → About** compares your version with the AUR when you press the button. Checking on startup is optional and off by default. The same page links to the source, the changes and a prefilled bug report.
+- **Defaults**: new installations start in English with a solid background. Saved preferences are kept.
+- **Optional tools**: `pw-play` or `paplay` for interface sounds; `ip` and `ping` for interface listing and latency checks; `curl` for the update check; `xdg-open` for links.
 - **Data path**: Preferences and history are saved to `~/.local/share/sys-dashboard/database.sqlite` (respects `$XDG_DATA_HOME`).
 
 ## Contributing and License

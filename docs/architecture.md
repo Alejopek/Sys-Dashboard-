@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the current implementation of **SysDash** (`sys-dashboard` `1.6.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
+This document describes the current implementation of **SysDash** (`sys-dashboard` `1.7.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
 
 ## System Overview
 
@@ -33,6 +33,9 @@ flowchart LR
 | `src/app/sensors.rs` | `/proc/<pid>/stat` thread count and process display name fallback |
 | `src/app/hardware.rs`, `src/app/hardware/` | Sysfs readers with an injectable root: `battery`, `cpu` (hwmon per core, RAPL and its polkit unlock), `gpu` (DRM cards, `nvidia-smi` worker), `memory` (composition), `system` (distribution, DMI, packages) |
 | `src/app/tray.rs` | Status notifier icon with its own sampling thread, menu actions and the resident `--tray` mode |
+| `src/app/material.rs` | Generated palettes (`material-colors`, the engine of matugen), wallpaper lookup and watcher thread |
+| `src/app/shortcuts.rs` | `Action`, `Shortcuts`, validation, storage format, key capture and dispatch |
+| `src/app/updates.rs` | AUR version check through `curl`, `xdg-open` links and the prefilled issue |
 | `src/app/shapes.rs` | Scalloped badges, liquid fills, thermometers, tick dials, chips and the 30 fps `settle` easing |
 | `src/app/network_probe.rs` | Detached worker thread polling `ping` and `ip` every 5 s over a bounded `sync_channel(1)` |
 | `src/app/database.rs` | SQLite path resolution, legacy config-dir copy migration, schema creation, `stats` and `settings` queries (in-memory under `#[cfg(test)]` or open failure) |
@@ -51,7 +54,7 @@ flowchart LR
 | `src/app/process_pills.rs` | Accent silhouettes and finite hover and selection transitions |
 | `src/app/process_icons.rs` | Background XDG launcher index and icon decoding, with cached textures and monogram fallback |
 | `src/app/drawer.rs` | Right-edge process detail drawer: staged opacity reveal, chips, executable/command, disk I/O, per-process history chart, guarded kill action |
-| `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, `Ctrl + ,` / `Ctrl + P` shortcuts, modal ink-open/shard-burst animations, transactional save on diff |
+| `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, modal ink-open/shard-burst animations, transactional save on diff |
 | `src/app/settings/preferences.rs` | `Preferences` struct, defaults, `load()` validation, transactional `save()`, thread-local `PREFS`/`PAUSED`, `temperature()` formatter |
 | `src/app/settings/controls.rs` | Custom painted controls (`control`, `button`, `tile`, `switch`, `ram_slider`, `slot`, `gear`) with `WidgetInfo` and focus outlines |
 | `src/app/settings/gallery.rs` | Palette picker, preview tiles and bidirectional ink transition |
@@ -92,7 +95,7 @@ flowchart LR
 2. `clear_color` returns `[0., 0., 0., 0.]` so compositor transparency works behind the viewport fill.
 3. If `theme_pending` is set, installs the resolved palette and reapplies `egui::Visuals` before rendering.
 4. Every `500 ms`, checks `metadata.modified()` on the Caelestia scheme path; if changed, re-parses it and reapplies immediately before rendering when `prefs.palette == 0`.
-5. Consumes `Ctrl + ,` (toggle Settings modal) and `Ctrl + P` (toggle session `paused`).
+5. Before the palette swap, `sync_material` applies wallpaper or preference changes. After it, `run_shortcuts` dispatches `prefs.shortcuts`, so a theme shortcut captures the outgoing colors for the radial reveal. While a row records, every key goes to the recorder.
 6. Computes `suspended = paused || (prefs.auto_pause && (!focused || minimized))`, updates `settings::activate(prefs, suspended)`, and calls `probe.set_enabled(!suspended)`.
 7. Runs `self.refresh()` when `sample_times.is_empty()` or `(!suspended && last_tick.elapsed() >= interval)`. Keeps up to `120` sample `Instant`s and mirrors them into `settings::timeline`.
 8. Requests repaint after `1 s` when suspended, or `interval.saturating_sub(last_tick.elapsed())` when active.
@@ -170,6 +173,8 @@ The drawer can pin one process to the top of the page until it exits or the user
 - A `Palette` defines three base colors: `primary` (surface), `secondary` (foreground ink), and `tertiary` (accent).
 - Brightness heuristic `3 * R + 6 * G + B > 1280` selects dark vs. light accent variants for `teal()`, `blue()`, `purple()`, `amber()`, and the 5-stop `heat(level)` ramp.
 - **Caelestia integration** (`palette.rs`): checks `<config_dir>/hypr/scheme/current.lua` if `<config_dir>/hypr/hyprland.lua` exists, otherwise `current.conf` (via `dirs::config_dir()`). Parses `key = value` lines (stripping leading `$`, quotes, `#`, and trailing commas) for 6-digit hex `surface`, `onSurface`, and `primary`.
+- **Material You** (`material.rs`): `palette::MATERIAL` (`1000`) reads two looks (dark and light) from a thread-local that `Studio::install` fills when the seed or the variant changes. `surface`, `on_surface` and `primary` become the three base colors, and the four chart accents are harmonized towards `primary`.
+- **Wallpaper lookup**: `awww query` or `swww query`, then Caelestia's state file, GNOME's `gsettings`, and pywal's cache. PNG, JPEG and WebP are supported. A worker checks every 4 s, decodes only when the path or its time changes, and stops when neither the palette nor its page needs it. The last seed is saved so the next start does not flash another color.
 - **Built-in fallback**: `primary #1d2021`, `secondary #b0a27b`, `tertiary #76adbc`.
 - **Palette selection**. The gallery switches pages under an accent wave lasting 560 ms. Selection and mode changes share the radial reveal. IDs 2–21 resolve directly to dark or light variants in `catalog::THEMES`. Keep existing IDs stable.
 - **Light/dark synthesis for Caelestia and SysDash**. `Palette::for_mode(light)` returns the scheme verbatim if brightness already matches, or mixes `tertiary` into white (`255`) / near-black (`11`) base surfaces with ink `25` / `245` while preserving the theme's accent.
@@ -217,17 +222,26 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS shortcuts (
+    action TEXT PRIMARY KEY,
+    keys TEXT NOT NULL
+);
 ```
 
 ### Persisted Keys (`settings` table)
 
-All values are stored as integers (`0`/`1` for booleans):
+`shortcuts` stores combinations such as `ctrl+shift+F5`. An empty text means that the user removed the shortcut, and an invalid one keeps the default. In `settings`, all values are stored as integers (`0`/`1` for booleans):
 
 | Key | Field | Default | Valid Range |
 | --- | --- | --- | --- |
-| `english` | `prefs.english` | `false` (Spanish) | `0..=1` |
-| `palette` | `prefs.palette` | `0` (follow Caelestia) | `0..=21`, migrated from `builtin` when absent |
-| `opaque` | `prefs.opaque` | `false` | `0..=1` |
+| `english` | `prefs.english` | `true` (English) | `0..=1` |
+| `palette` | `prefs.palette` | `0` (follow Caelestia) | `0..=21` or `1000` (Material You), migrated from `builtin` when absent |
+| `material_custom` | `prefs.material_custom` | `false` (wallpaper) | `0..=1` |
+| `material_color`, `material_wallpaper` | Chosen and last extracted seeds | `0x4285f4` | `0..=0xffffff` |
+| `material_pick` | Wallpaper color to use | `0` | `0..=3` |
+| `material_variant` | Scheme, in `material::scheme` order | `0` (tonal spot) | `0..=8` |
+| `check_updates` | `prefs.check_updates` | `false` | `0..=1` |
+| `opaque` | `prefs.opaque` | `true` | `0..=1` |
 | `auto_pause` | `prefs.auto_pause` | `false` | `0..=1` |
 | `reduce_motion` | `prefs.reduce` | `false` | `0..=1` |
 | `compact` | `prefs.compact` | `false` | `0..=1` |
@@ -250,7 +264,7 @@ All values are stored as integers (`0`/`1` for booleans):
 - Changing anything inside the Settings modal commits all `Preferences` keys plus `sound` in a single SQLite transaction when `(self.prefs, self.sound)` differs from the pre-frame snapshot.
 - Sidebar toggles for `light` and `sound` write immediately via `database::save_flag`.
 - **Reset** (confirmed in modal footer) restores `Preferences::default()`, `sound = true`, `paused = false`, and `light = false` (via `set_light`). It **preserves** the `stats` history table.
-- **Session-only (not persisted)**: `paused` (`Ctrl + P`), `sidebar_collapsed`, `memory_view` (Overview top-5 CPU/RAM switch), `process_sort`, `process_descending`, `process_filter`, `selected_process`, `process_drawer_open`, and current `page`.
+- **Session-only (not persisted)**: `paused`, `sidebar_collapsed`, `memory_view` (Overview top-5 CPU/RAM switch), `process_sort`, `process_descending`, `process_filter`, `selected_process`, `process_drawer_open`, and current `page`.
 
 ## Extension Recipes
 
@@ -278,7 +292,14 @@ All values are stored as integers (`0`/`1` for booleans):
 4. Render using `stat(...)`, `panel_icon(...)`, and `draw_chart(...)` with formatters from `format.rs` or `settings::temperature`.
 5. If collection can block (subprocess, DNS, network I/O), follow `src/app/network_probe.rs`: spawn a detached thread holding `Weak<AtomicBool>` and send readings over `mpsc::sync_channel(1)`.
 
+### 4. Add a Keyboard Shortcut
+
+1. Add a variant to `Action` and append it to `ACTIONS` with a stable name. Increase `COUNT` and add the default to `Shortcuts::default()`.
+2. Handle it in `App::run_action` and describe it in `describe` (`src/app/settings/keyboard.rs`). The sheet has 16 cells and the last one restores the defaults, so a new action needs another layout.
+
 ## Architectural Limitations
+
+- **Wallpaper sources**: hyprpaper, swaybg, KDE and animated wallpapers are not detected. A color can be chosen by hand.
 
 - **Linux-specific collectors**: `sensors.rs` reads `/proc` and `/sys` directly, and `network_probe.rs` / `feedback.rs` invoke `ip`, `ping`, `pw-play`, and `paplay` with no cross-platform abstraction.
 - **Synchronous initial interface lookup**: `App::new` calls `network_probe::interface_addresses()` once on the UI thread before the periodic worker takes over.

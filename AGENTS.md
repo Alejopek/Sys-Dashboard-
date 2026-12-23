@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.6.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
+Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.7.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
 
 For workflow and conventions, see [CONTRIBUTING.md](CONTRIBUTING.md). For design details, data flow, and extension recipes, see [docs/architecture.md](docs/architecture.md). Release steps live in [docs/releasing.md](docs/releasing.md).
 
@@ -64,7 +64,10 @@ User-local install (separate from system packaging):
 12. **Tray** ([src/app/tray.rs](src/app/tray.rs)): D-Bus callbacks run on other threads, so call `Item::speak()` before `tr`. Closing with `prefs.tray == 2` re-execs as `--tray`; only do it while a notification host is registered. Tests never start the tray.
 13. **RAPL power** ([src/app/hardware/cpu.rs](src/app/hardware/cpu.rs)): elevation happens only after a click, through `pkexec chown` of the exact counters. Never widen the mode or persist the permission.
 14. **Hidden GPU**: `App::gpu_visible()` decides whether `Page::Gpu` is reachable. `Page` numbers are persisted; append new pages instead of reordering.
-15. **Gauge motion**: use `shapes::settle`, not `animate_value_with_time`, for values that change with every sample.
+15. **Shortcuts** ([src/app/shortcuts.rs](src/app/shortcuts.rs)): every global key goes through `ACTIONS` and `prefs.shortcuts`. Never call `consume_key` for a new global action or print a fixed combination in the UI: use `Shortcuts::hint` or `caps`. Action names are SQLite keys.
+16. **Generated palette**: `palette == MATERIAL` (`1000`) resolves from the thread-local installed by `Studio::install`. Variant order is persisted. The wallpaper watcher runs on its own thread and only while the palette or its page needs it.
+17. **Network requests**: only [src/app/updates.rs](src/app/updates.rs) talks to a server, after a click or with `prefs.check_updates` (off by default). Diagnostics must not include the host name, user name or paths.
+18. **Gauge motion**: use `shapes::settle`, not `animate_value_with_time`, for values that change with every sample.
 
 ## Pitfalls
 
