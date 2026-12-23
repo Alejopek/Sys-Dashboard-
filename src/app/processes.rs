@@ -1,6 +1,6 @@
 use super::{
-    App, Instant, Pos2, ProcessRow, ProcessSort, Rect, Stroke, Vec2, VecDeque, amber, blue, bytes,
-    egui, glass_border, glass_strong, heat, muted, process_icons::ProcessIcons,
+    Action, App, Instant, Pos2, ProcessRow, ProcessSort, Rect, Stroke, Vec2, VecDeque, amber, blue,
+    bytes, egui, glass_border, glass_strong, heat, muted, process_icons::ProcessIcons,
     process_tree::Category, purple, reveal, secondary, settings, teal, tertiary, tr, with_alpha,
 };
 
@@ -98,13 +98,13 @@ fn view_switch(ui: &mut egui::Ui, prefs: &mut settings::Preferences) {
     }
 }
 
-fn search_box(ui: &mut egui::Ui, query: &mut String, private: bool, shortcut: bool) -> bool {
+fn search_box(ui: &mut egui::Ui, query: &mut String, private: bool, focus_now: bool) -> bool {
     let id = ui.scope_id().with(egui::IdSalt::new("process-search"));
     let (slot, _) = ui.allocate_exact_size(
         Vec2::new((ui.available_width() - 278.).max(110.), 36.),
         egui::Sense::hover(),
     );
-    if shortcut && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+    if focus_now {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let focus = ui.memory(|m| m.has_focus(id));
@@ -214,7 +214,7 @@ impl App {
                 ui,
                 &mut self.process_filter,
                 self.prefs.private,
-                !self.panel.visible() && !self.process_drawer_open,
+                std::mem::take(&mut self.search_requested),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = pill(
@@ -412,10 +412,20 @@ impl App {
         Self::page_title(
             ui,
             tr("Procesos", "Processes"),
-            tr(
-                "Ctrl+F para buscar · Seleccioná un proceso para ver detalles o seguirlo",
-                "Ctrl+F to search · Select a process for details or to follow it",
-            ),
+            &match self.prefs.shortcuts.get(Action::Search) {
+                Some(combo) => {
+                    let keys = super::shortcuts::caps(combo).join(" + ");
+                    trf!(
+                        "{keys} para buscar  ·  Seleccioná un proceso para ver detalles o seguirlo",
+                        "{keys} to search  ·  Select a process for details or to follow it"
+                    )
+                }
+                None => tr(
+                    "Seleccioná un proceso para ver detalles o seguirlo",
+                    "Select a process for details or to follow it",
+                )
+                .to_owned(),
+            },
         );
         let mut changed = self.process_controls(ui);
         ui.add_space(6.);

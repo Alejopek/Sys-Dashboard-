@@ -1,8 +1,14 @@
 use super::{
-    App, Color32, Cue, Duration, Instant, Page, Stroke, amber, apply_egui_palette, clock_widget,
-    egui, feedback, install_palette, liquid, muted, parse_system_palette, primary, reveal,
-    secondary, settings, spring, theme, tr, tray, with_alpha,
+    Action, App, Color32, Cue, Duration, Instant, Page, Stroke, amber, apply_egui_palette,
+    clock_widget, egui, feedback, install_palette, liquid, muted, parse_system_palette, primary,
+    reveal, secondary, settings, spring, theme, tray, with_alpha,
 };
+
+/// The pause state with its current shortcut.
+pub(super) fn paused_label() -> String {
+    let hint = settings::current().shortcuts.hint(Action::Pause);
+    trf!("En pausa{hint}", "Paused{hint}")
+}
 
 impl App {
     fn render_page(&mut self, ui: &mut egui::Ui) {
@@ -66,7 +72,7 @@ impl App {
                         .strong(),
                 );
                 if settings::paused() {
-                    ui.colored_label(amber(), tr("En pausa  ·  Ctrl + P", "Paused  ·  Ctrl + P"));
+                    ui.colored_label(amber(), paused_label());
                 } else {
                     ui.label(egui::RichText::new(subtitle).color(muted()).size(12.));
                 }
@@ -111,6 +117,8 @@ impl eframe::App for App {
             }
         }
 
+        self.sync_material(&ctx);
+        self.updates.poll(&ctx);
         if self.theme_pending {
             install_palette(
                 self.scheme_for(self.prefs.palette, self.light),
@@ -119,7 +127,8 @@ impl eframe::App for App {
             apply_egui_palette(&ctx);
             self.theme_pending = false;
         }
-        self.settings_shortcuts(&ctx);
+        // After the palette swap, so a theme shortcut can capture the outgoing colors.
+        self.run_shortcuts(&ctx);
         self.sync_tray(&ctx);
         // The answer may arrive while paused or from any page.
         self.cpu_sensors.poll();

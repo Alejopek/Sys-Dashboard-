@@ -34,6 +34,9 @@ pub(super) fn open() -> Connection {
     let _ = db.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
     );
+    let _ = db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shortcuts(action TEXT PRIMARY KEY, keys TEXT NOT NULL)",
+    );
     db
 }
 pub(super) fn flag(db: &Connection, key: &str, default: bool) -> bool {

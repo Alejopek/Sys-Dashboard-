@@ -1,11 +1,13 @@
 //! Content for the monitor, appearance, processes and general tabs.
 use super::{
     controls::{button, center, control, label, ram_slider, slot, switch, tile},
+    gallery::Sheet,
+    glyphs::{self, Glyph},
     pages,
 };
 use crate::app::{
-    App, Icon, Page, amber, blue, muted, paint_icon, primary, purple, secondary, teal, tertiary,
-    theme, tr, with_alpha,
+    Action, App, Icon, Page, amber, blue, muted, paint_icon, primary, purple, secondary, teal,
+    tertiary, theme, tr, with_alpha,
 };
 use eframe::egui::{Color32, Pos2, Rect, Ui, Vec2, pos2, vec2};
 
@@ -81,14 +83,11 @@ impl App {
         switch(
             ui,
             slot(mid, 1, 2),
-            Icon::Motion,
-            tr("Reducir movimiento", "Reduce motion"),
-            tr(
-                "Evita rebotes y transiciones",
-                "Skip bounce and transitions",
-            ),
-            &mut self.prefs.reduce,
-            purple(),
+            Icon::Network,
+            tr("Red en bits", "Network in bits"),
+            tr("Usar Mb/s en vez de MB/s", "Use Mb/s instead of MB/s"),
+            &mut self.prefs.bits,
+            blue(),
         );
         p.rect_filled(low, 18., with_alpha(blue(), 17));
         let logo = Rect::from_center_size(low.left_center() + vec2(36., 0.), Vec2::splat(40.));
@@ -111,9 +110,10 @@ impl App {
         label(
             p,
             low.left_center() + vec2(68., 11.),
-            tr(
-                "Ctrl + P   ·   Pausar o reanudar",
-                "Ctrl + P   ·   Pause or resume",
+            format!(
+                "{}{}",
+                tr("Pausar o reanudar", "Pause or resume"),
+                self.prefs.shortcuts.hint(Action::Pause)
             ),
             12.,
             muted(),
@@ -227,7 +227,7 @@ impl App {
         let title = tr("Paleta activa", "Active palette");
         let (resp, h) = control(ui, r, title, None, tertiary());
         if resp.clicked() {
-            self.toggle_gallery(ui.ctx());
+            self.show_sheet(ui.ctx(), Sheet::Palettes);
         }
         p.rect_filled(r, 18., with_alpha(tertiary(), (16. + h * 22.) as u8));
         let a = r.left_center();
@@ -389,15 +389,7 @@ impl App {
             &mut self.prefs.fahrenheit,
             amber(),
         );
-        switch(
-            ui,
-            slot(mid, 1, 2),
-            Icon::Network,
-            tr("Red en bits", "Network in bits"),
-            tr("Usar Mb/s en vez de MB/s", "Use Mb/s instead of MB/s"),
-            &mut self.prefs.bits,
-            blue(),
-        );
+        self.shortcut_entry(ui, slot(mid, 1, 2));
         switch(
             ui,
             slot(low, 0, 2),
@@ -441,5 +433,35 @@ impl App {
                 if selected { primary() } else { secondary() },
             );
         }
+    }
+
+    fn shortcut_entry(&mut self, ui: &Ui, r: Rect) {
+        let c = teal();
+        let title = tr("Atajos de teclado", "Keyboard shortcuts");
+        let (resp, h) = control(ui, r, title, None, c);
+        if resp.clicked() {
+            self.show_sheet(ui.ctx(), Sheet::Shortcuts);
+        }
+        let motion = if self.prefs.reduce { 0. } else { h };
+        let p = ui.painter();
+        p.rect_filled(r, 18., with_alpha(c, (16. + h * 14.) as u8));
+        let at = r.left_center() + vec2(32., 0.);
+        p.circle_filled(at, 18. + 2. * h, with_alpha(c, 28));
+        glyphs::paint(p, Glyph::Keyboard, c, at, 22. + 2. * h, motion);
+        label(
+            p,
+            r.left_center() + vec2(60., -10.),
+            title,
+            15.,
+            secondary(),
+        );
+        label(
+            p,
+            r.left_center() + vec2(60., 11.),
+            tr("Elegí tus combinaciones", "Choose your own keys"),
+            12.,
+            muted(),
+        );
+        center(p, r.right_center() - vec2(22. - h * 3., 0.), "›", 23., c);
     }
 }

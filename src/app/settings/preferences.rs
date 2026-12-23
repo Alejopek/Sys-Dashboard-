@@ -1,5 +1,11 @@
 //! Saved options and the active preferences for the UI thread.
-use crate::app::{Page, catalog::THEMES};
+use crate::app::{
+    Page,
+    catalog::THEMES,
+    material,
+    palette::MATERIAL,
+    shortcuts::{self, Shortcuts},
+};
 use rusqlite::{Connection, params};
 use std::cell::Cell;
 
@@ -9,7 +15,20 @@ const RATES: [u64; 3] = [3000, 1000, 500];
 pub struct Preferences {
     pub english: bool,
     /// 0 follows Caelestia, 1 is SysDash, 2 and up follow the stable catalog order.
+    /// `MATERIAL` is generated from the fields below.
     pub palette: usize,
+    /// Generate from `material_color` instead of the wallpaper.
+    pub material_custom: bool,
+    /// 0xRRGGBB chosen by hand.
+    pub material_color: usize,
+    /// 0xRRGGBB last taken from the wallpaper.
+    pub material_wallpaper: usize,
+    /// Which of the wallpaper colors to use.
+    pub material_pick: usize,
+    pub material_variant: usize,
+    pub shortcuts: Shortcuts,
+    /// Look for a new version when the application starts.
+    pub check_updates: bool,
     pub ram_limit: usize,
     /// Stable `Page` id.
     pub start: usize,
@@ -36,8 +55,15 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            english: false,
+            english: true,
             palette: 0,
+            material_custom: false,
+            material_color: material::DEFAULT_SEED,
+            material_wallpaper: material::DEFAULT_SEED,
+            material_pick: 0,
+            material_variant: 0,
+            shortcuts: Default::default(),
+            check_updates: false,
             ram_limit: 0,
             start: 0,
             tray: 1,
@@ -56,7 +82,7 @@ impl Default for Preferences {
             twelve: false,
             bits: false,
             fahrenheit: false,
-            opaque: false,
+            opaque: true,
         }
     }
 }
@@ -64,7 +90,14 @@ impl Preferences {
     pub fn interval(self) -> u64 {
         RATES[self.rate]
     }
-    fn flags(&mut self) -> [(&'static str, &mut bool); 14] {
+    pub fn material_seed(self) -> u32 {
+        (if self.material_custom {
+            self.material_color
+        } else {
+            self.material_wallpaper
+        }) as u32
+    }
+    fn flags(&mut self) -> [(&'static str, &mut bool); 16] {
         [
             ("english", &mut self.english),
             ("opaque", &mut self.opaque),
@@ -80,6 +113,8 @@ impl Preferences {
             ("bits", &mut self.bits),
             ("fahrenheit", &mut self.fahrenheit),
             ("gpu_integrated", &mut self.gpu),
+            ("material_custom", &mut self.material_custom),
+            ("check_updates", &mut self.check_updates),
         ]
     }
     pub fn load(db: &Connection) -> Self {
@@ -102,7 +137,7 @@ impl Preferences {
         // Prior releases only stored the boolean “builtin” setting.
         p.palette = read("palette")
             .or_else(|| read("builtin").filter(|&v| v <= 1))
-            .filter(|&v| v < THEMES.len() + 2)
+            .filter(|&v| v < THEMES.len() + 2 || v == MATERIAL)
             .unwrap_or_default();
         // Each set bit hides one sort shortcut or category in the toolbar.
         p.process_columns = read("process_columns")
@@ -112,12 +147,43 @@ impl Preferences {
             .filter(|v| *v < 1 << 10)
             .unwrap_or(0);
         p.ram_limit = read("ram_limit").filter(|&v| v <= 50).unwrap_or(0);
+        for (key, limit, value) in p.material() {
+            if let Some(v) = read(key).filter(|&v| v < limit) {
+                *value = v;
+            }
+        }
+        for (i, (_, action)) in shortcuts::ACTIONS.into_iter().enumerate() {
+            let stored = db.query_row(
+                "SELECT keys FROM shortcuts WHERE action=?1",
+                [action],
+                |r| r.get::<_, String>(0),
+            );
+            if let Some(combo) = stored.ok().and_then(|text| shortcuts::decode(&text)) {
+                // Releases can add defaults, so the first owner keeps a repeated combination.
+                if combo.is_none() || !p.shortcuts.0[..i].contains(&combo) {
+                    p.shortcuts.0[i] = combo;
+                }
+            }
+        }
         for (k, v) in p.flags() {
             if let Some(n @ 0..=1) = read(k) {
                 *v = n == 1;
             }
         }
         p
+    }
+    /// Key, exclusive limit and field.
+    fn material(&mut self) -> [(&'static str, usize, &mut usize); 4] {
+        [
+            ("material_color", 1 << 24, &mut self.material_color),
+            ("material_wallpaper", 1 << 24, &mut self.material_wallpaper),
+            ("material_pick", 4, &mut self.material_pick),
+            (
+                "material_variant",
+                material::VARIANTS,
+                &mut self.material_variant,
+            ),
+        ]
     }
     pub(crate) fn save(mut self, db: &mut Connection, sound: bool) -> rusqlite::Result<()> {
         let tx = db.transaction()?;
@@ -135,8 +201,17 @@ impl Preferences {
         write("rate", self.rate)?;
         write("tray", self.tray)?;
         write("sound", sound as usize)?;
+        for (key, _, value) in self.material() {
+            write(key, *value)?;
+        }
         for (k, v) in self.flags() {
             write(k, *v as usize)?;
+        }
+        for ((_, action), combo) in shortcuts::ACTIONS.into_iter().zip(self.shortcuts.0) {
+            tx.execute(
+                "INSERT OR REPLACE INTO shortcuts(action,keys) VALUES(?1,?2)",
+                params![action, shortcuts::encode(combo)],
+            )?;
         }
         tx.commit()
     }
@@ -198,12 +273,14 @@ mod tests {
 
     #[test]
     fn preferences_round_trip_and_ignore_invalid_values() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL)")
-            .unwrap();
+        let mut db = crate::app::database::open();
         assert_eq!(Preferences::load(&db), Preferences::default());
         let mut p = Preferences {
-            palette: THEMES.len() + 1,
+            palette: MATERIAL,
+            material_color: 0xffffff,
+            material_wallpaper: 0,
+            material_pick: 3,
+            material_variant: material::VARIANTS - 1,
             start: 6,
             tray: 2,
             ram_limit: 12,
@@ -212,12 +289,15 @@ mod tests {
             rate: 2,
             ..Default::default()
         };
+        p.shortcuts.0[3] = None;
+        p.shortcuts.0[4] = shortcuts::decode("alt+shift+F9").unwrap();
         for (_, flag) in p.flags() {
             *flag = !*flag;
         }
         p.save(&mut db, false).unwrap();
         assert_eq!(Preferences::load(&db), p);
-        db.execute_batch("UPDATE settings SET value=1024").unwrap();
+        db.execute_batch("UPDATE settings SET value=-1; UPDATE shortcuts SET keys='ctrl+C'")
+            .unwrap();
         assert_eq!(Preferences::load(&db), Preferences::default());
     }
 }

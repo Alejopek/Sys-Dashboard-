@@ -23,7 +23,11 @@ pub(crate) struct MachineInfo {
 }
 
 impl MachineInfo {
-    fn load(&mut self, ctx: &egui::Context) {
+    pub(crate) fn info(&self) -> Option<&SystemInfo> {
+        self.info.as_ref()
+    }
+
+    pub(crate) fn load(&mut self, ctx: &egui::Context) {
         if self.info.is_some() {
             return;
         }

@@ -1,7 +1,11 @@
 //! Settings panel lifecycle, navigation and transitions.
+mod about;
 mod controls;
 mod gallery;
+mod glyphs;
 mod hardware;
+mod keyboard;
+mod material;
 mod preferences;
 mod sections;
 mod timeline;
@@ -10,12 +14,13 @@ pub(crate) use preferences::{Preferences, activate, current, degrees, paused, te
 pub(crate) use timeline::{record_times, span, time_fraction};
 
 use super::{
-    App, Color32, Cue, Duration, Icon, Instant, Page, Pos2, ProcessSort, Rect, Stroke, Vec2, amber,
-    blue, egui, feedback, muted, paint_icon, primary, purple, secondary, spring, teal, tertiary,
-    tr, with_alpha,
+    Action, App, Color32, Cue, Duration, Icon, Instant, Page, Pos2, ProcessSort, Rect, Stroke,
+    Vec2, amber, blue, egui, feedback, muted, paint_icon, primary, purple, secondary, spring, teal,
+    tertiary, tr, with_alpha,
 };
-use controls::{button, center, control, gear, label, outline, slot};
+use controls::{button, control, gear, label, outline, slot};
 use eframe::egui::{Ui, vec2};
+use gallery::Sheet;
 
 pub fn pages() -> [(Page, Icon, &'static str); 7] {
     [
@@ -39,12 +44,20 @@ pub struct Panel {
     closing: Option<Instant>,
     section: usize,
     gallery: gallery::Gallery,
+    recorder: keyboard::Recorder,
+    /// When the visible tab appeared, and from which side.
+    shown_at: f64,
+    side: f32,
+    copied: Option<f64>,
     reset: bool,
     anchor: Option<Pos2>,
 }
 impl Panel {
     pub fn visible(&self) -> bool {
         self.opened.is_some()
+    }
+    pub fn shows_material(&self) -> bool {
+        self.visible() && self.gallery.sheet == Sheet::Material
     }
 }
 
@@ -141,6 +154,8 @@ impl App {
     }
     fn open_settings(&mut self, at: Pos2) {
         self.panel.gallery = Default::default();
+        self.panel.recorder = Default::default();
+        self.panel.copied = None;
         self.panel.opened = Some((
             at,
             Instant::now() - Duration::from_secs(self.prefs.reduce as u64),
@@ -164,6 +179,10 @@ impl App {
         if self.suspended {
             p.circle_filled(at + vec2(11., -10.), 4., c);
         }
+        if self.updates.available() {
+            p.circle_filled(at + vec2(12., 10.), 6., primary());
+            p.circle_filled(at + vec2(12., 10.), 4., amber());
+        }
         if open > 0.55 {
             label(
                 p,
@@ -178,22 +197,21 @@ impl App {
             );
         }
         if resp
-            .on_hover_text(tr("Configuración  ·  Ctrl + ,", "Settings  ·  Ctrl + ,"))
+            .on_hover_text(format!(
+                "{}{}",
+                tr("Configuración", "Settings"),
+                self.prefs.shortcuts.hint(Action::Settings)
+            ))
             .clicked()
         {
             self.open_settings(at);
         }
     }
-    pub fn settings_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)) {
-            if self.panel.visible() {
-                self.close_settings(ctx);
-            } else {
-                self.open_settings(self.panel.anchor.unwrap_or(ctx.content_rect().center()));
-            }
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P)) {
-            self.paused = !self.paused;
+    pub fn toggle_settings(&mut self, ctx: &egui::Context) {
+        if self.panel.visible() {
+            self.close_settings(ctx);
+        } else {
+            self.open_settings(self.panel.anchor.unwrap_or(ctx.content_rect().center()));
         }
     }
     pub fn show_settings(&mut self, ctx: &egui::Context) {
@@ -259,10 +277,9 @@ impl App {
                 }
             });
         if result.should_close() && self.panel.closing.is_none() {
-            if self.panel.gallery.open {
-                self.toggle_gallery(ctx);
-            } else {
-                self.close_settings(ctx);
+            match self.panel.gallery.sheet.parent() {
+                Some(parent) => self.show_sheet(ctx, parent),
+                None => self.close_settings(ctx),
             }
         }
         if before != (self.prefs, self.sound) {
@@ -338,7 +355,7 @@ impl App {
         }
         let tabs = row(86., 52.);
         p.rect_filled(tabs, 26., with_alpha(secondary(), 12));
-        let colors = [teal(), purple(), amber(), tertiary(), blue()];
+        let colors = [teal(), purple(), amber(), tertiary(), blue(), teal()];
         let active = self.panel.section;
         let at = if self.prefs.reduce {
             active as f32
@@ -346,7 +363,7 @@ impl App {
             ui.ctx()
                 .animate_value_with_time(egui::Id::unique("settings-tab"), active as f32, 0.28)
         };
-        let pill = slot(tabs.shrink(5.), 0, 5);
+        let pill = slot(tabs.shrink(5.), 0, colors.len());
         let pos = pill.translate(vec2((pill.width() + 10.) * at, 0.));
         p.rect_filled(
             pos.expand2(vec2(10. * (at.fract() * std::f32::consts::PI).sin(), 0.)),
@@ -359,11 +376,12 @@ impl App {
             (tr("Procesos", "Processes"), Icon::Processes),
             (tr("Equipo", "Hardware"), Icon::System),
             ("General", Icon::SidebarCollapse),
+            (tr("Acerca de", "About"), Icon::Info),
         ]
         .into_iter()
         .enumerate()
         {
-            let a = slot(tabs.shrink(5.), i, 5);
+            let a = slot(tabs.shrink(5.), i, colors.len());
             let (resp, h) = control(
                 ui,
                 a,
@@ -376,15 +394,27 @@ impl App {
             if !selected {
                 p.rect_filled(a, 22., with_alpha(colors[i], (h * 27.) as u8));
             }
-            let icon_at = a.center() - vec2(46., 0.);
+            // Center the icon and its name together, whatever the language.
+            let text = p.layout_no_wrap(name.to_owned(), egui::FontId::proportional(13.5), fg);
+            let left = a.center().x - (text.size().x + 25.) / 2.;
+            let icon_at = Pos2::new(left + 9.5, a.center().y);
             paint_icon(
                 ui,
                 icon,
                 if selected { fg } else { colors[i] },
-                Rect::from_center_size(icon_at, Vec2::splat(20. + h * 4.)),
+                Rect::from_center_size(icon_at, Vec2::splat(19. + h * 3.)),
             );
-            center(&p, a.center() + vec2(12., 0.), name, 14.5, fg);
+            p.galley(
+                Pos2::new(left + 25., a.center().y - text.size().y / 2.),
+                text,
+                fg,
+            );
+            if i == 5 && self.updates.available() {
+                p.circle_filled(a.right_top() + vec2(-10., 10.), 4., amber());
+            }
             if resp.clicked() && active != i {
+                self.panel.side = if i > active { 1. } else { -1. };
+                self.panel.shown_at = ui.input(|input| input.time);
                 self.panel.section = i;
                 self.panel.reset = false;
                 if self.sound {
@@ -393,15 +423,30 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
-        let top = row(154., 138.);
-        let mid = row(304., 78.);
-        let low = row(394., 78.);
+        // New content follows the pill from the side it moved to.
+        let age = (ui.input(|i| i.time) - self.panel.shown_at) as f32;
+        let arrived = if self.prefs.reduce {
+            1.
+        } else {
+            1. - (1. - (age / 0.26).clamp(0., 1.)).powi(3)
+        };
+        if arrived < 1. {
+            ui.ctx().request_repaint();
+        }
+        let shift = vec2(26. * self.panel.side * (1. - arrived), 0.);
+        let top = row(154., 138.).translate(shift);
+        let mid = row(304., 78.).translate(shift);
+        let low = row(394., 78.).translate(shift);
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        content.set_opacity(ui.opacity() * arrived);
+        let content = &content;
         match active {
-            0 => self.monitor_options(ui, top, mid, low),
-            1 => self.appearance_options(ui, top, mid, low),
-            2 => self.process_options(ui, top, mid, low),
-            3 => self.hardware_options(ui, top, mid, low),
-            _ => self.general_options(ui, top, mid, low),
+            0 => self.monitor_options(content, top, mid, low),
+            1 => self.appearance_options(content, top, mid, low),
+            2 => self.process_options(content, top, mid, low),
+            3 => self.hardware_options(content, top, mid, low),
+            4 => self.general_options(content, top, mid, low),
+            _ => self.about_options(content, top.union(mid), low),
         }
         p.hline(
             body.x_range(),
@@ -469,7 +514,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{Palette, ProcessScale};
+    use crate::app::{Palette, ProcessScale, palette::MATERIAL};
     use eframe::egui::pos2;
     #[test]
     fn minimum_window_supports_clicks_on_all_sections() {
@@ -513,14 +558,14 @@ mod tests {
         assert_eq!(app.prefs.interval(), 500);
         click(&mut app, 180., 360.);
         assert!(app.prefs.auto_pause);
-        click(&mut app, 300., 137.);
+        click(&mut app, 211., 137.);
         assert_eq!(app.panel.section, 1);
         click(&mut app, 565., 360.);
-        assert!(app.prefs.opaque);
+        assert!(!app.prefs.opaque);
         click(&mut app, 520., 450.);
-        assert!(app.panel.gallery.open);
+        assert_eq!(app.panel.gallery.sheet, Sheet::Palettes);
         assert_eq!(app.prefs.palette, 0);
-        click(&mut app, 560., 145.);
+        click(&mut app, 380., 145.);
         assert_eq!(app.prefs.palette, 1);
         assert_eq!(app.scheme_for(1, false).primary, Palette::FALLBACK.primary);
         click(&mut app, 120., 225.);
@@ -528,9 +573,23 @@ mod tests {
         click(&mut app, 660., 70.);
         assert!(app.light);
         assert_eq!(app.prefs.palette, 2);
+        // The generated palette previews first and applies on a choice.
+        click(&mut app, 600., 145.);
+        assert_eq!(app.panel.gallery.sheet, Sheet::Material);
+        assert_eq!(app.prefs.palette, 2);
+        click(&mut app, 380., 320.);
+        assert_eq!(
+            (app.prefs.palette, app.prefs.material_variant),
+            (MATERIAL, 1)
+        );
+        click(&mut app, 560., 175.);
+        assert!(app.prefs.material_custom);
+        assert_ne!(app.prefs.material_color, crate::app::material::DEFAULT_SEED);
         click(&mut app, 70., 70.);
-        assert!(!app.panel.gallery.open);
-        click(&mut app, 380., 137.);
+        assert_eq!(app.panel.gallery.sheet, Sheet::Palettes);
+        click(&mut app, 70., 70.);
+        assert_eq!(app.panel.gallery.sheet, Sheet::Home);
+        click(&mut app, 324., 137.);
         click(&mut app, 150., 360.);
         assert!(app.prefs.private);
         click(&mut app, 465., 472.);
@@ -538,7 +597,7 @@ mod tests {
         let scale = ProcessScale::new(&[], 10000);
         assert_eq!(scale.memory, 1000);
         assert_eq!(scale.cpu, 3.);
-        click(&mut app, 510., 137.);
+        click(&mut app, 436., 137.);
         assert_eq!(app.panel.section, 3);
         click(&mut app, 600., 270.);
         assert_eq!(app.prefs.tray, 2);
@@ -546,13 +605,22 @@ mod tests {
             click(&mut app, 180., 360.);
             assert!(app.prefs.gpu);
         }
-        click(&mut app, 640., 137.);
+        click(&mut app, 549., 137.);
         click(&mut app, 665., 245.);
         assert_eq!(app.panel.section, 4);
         assert_eq!(app.prefs.start, 4);
-        click(&mut app, 660., 455.);
-        assert!(app.prefs.english);
-        assert_eq!(pages()[6].2, "Processes");
+        click(&mut app, 560., 455.);
+        assert!(!app.prefs.english);
+        assert_eq!(pages()[6].2, "Procesos");
+        click(&mut app, 520., 360.);
+        assert_eq!(app.panel.gallery.sheet, Sheet::Shortcuts);
+        click(&mut app, 150., 137.);
+        assert_eq!(app.panel.recorder.row, Some(0));
+        click(&mut app, 70., 70.);
+        click(&mut app, 662., 137.);
+        assert_eq!(app.panel.section, 5);
+        click(&mut app, 150., 450.);
+        assert!(app.prefs.check_updates);
         assert_eq!(Preferences::load(&app.db), app.prefs);
         click(&mut app, 660., 545.);
         assert!(!app.panel.visible());

@@ -532,6 +532,7 @@ mod tests {
     fn menu_speaks_the_selected_language_and_reports_actions() {
         let previous = (settings::current(), settings::paused());
         let (mut tray, rx) = item();
+        tray.prefs.english = false;
         tray.activate(0, 0);
         assert_eq!(rx.try_recv(), Ok(Action::Show));
         // Without a window there is nothing to pause.

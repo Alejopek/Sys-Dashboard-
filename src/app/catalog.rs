@@ -230,10 +230,8 @@ pub(super) const THEMES: [Theme; 20] = [
 ];
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn luminance(c: Color32) -> f32 {
+pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
+    let luminance = |c: Color32| {
         let linear = |v: u8| {
             let x = f32::from(v) / 255.;
             if x <= 0.04045 {
@@ -243,7 +241,14 @@ mod tests {
             }
         };
         0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
-    }
+    };
+    let ratio = (luminance(a) + 0.05) / (luminance(b) + 0.05);
+    ratio.max(1. / ratio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn both_modes_have_readable_text_and_distinct_chart_colors() {
@@ -257,10 +262,7 @@ mod tests {
                     "{}",
                     theme.name
                 );
-                let contrast = |c| {
-                    let ratio = (luminance(c) + 0.05) / (luminance(bg) + 0.05);
-                    ratio.max(1. / ratio)
-                };
+                let contrast = |c| contrast(c, bg);
                 for color in [p.secondary, p.tertiary] {
                     assert!(contrast(color) >= 4.5, "{} {light}", theme.name);
                 }

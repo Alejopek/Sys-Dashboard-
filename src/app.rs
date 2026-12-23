@@ -18,6 +18,7 @@ mod format;
 mod hardware;
 mod icons;
 mod liquid;
+mod material;
 mod network_probe;
 mod palette;
 mod process_columns;
@@ -31,8 +32,10 @@ mod sensors;
 mod settings;
 mod shapes;
 mod shell;
+mod shortcuts;
 mod theme;
 pub(super) mod tray;
+mod updates;
 mod views;
 mod widgets;
 
@@ -54,6 +57,7 @@ use palette::{
 use processes::{ProcessScale, process_header, process_row};
 use rusqlite::Connection;
 use sensors::{process_program, thread_count};
+use shortcuts::Action;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant, SystemTime},
@@ -139,6 +143,10 @@ struct Sample {
 pub(super) struct App {
     prefs: settings::Preferences,
     panel: settings::Panel,
+    material: material::Studio,
+    updates: updates::Updates,
+    /// Focus the process search on the next frame.
+    search_requested: bool,
     paused: bool,
     suspended: bool,
     battery: Option<Battery>,
@@ -275,6 +283,8 @@ impl App {
         let history = database::history(&db);
         let prefs = settings::Preferences::load(&db);
         settings::activate(prefs, false);
+        let mut material = material::Studio::default();
+        material.install(prefs.material_seed(), prefs.material_variant);
         install_palette(
             palette::resolve(scheme, prefs.palette, light),
             prefs.palette,
@@ -283,6 +293,9 @@ impl App {
         Self {
             prefs,
             panel: Default::default(),
+            material,
+            updates: Default::default(),
+            search_requested: false,
             paused: false,
             suspended: false,
             battery: None,

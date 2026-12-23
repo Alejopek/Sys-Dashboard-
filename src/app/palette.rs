@@ -19,6 +19,7 @@ pub(super) fn resolve(scheme: Option<Palette>, index: usize, light: bool) -> Pal
     match index {
         0 => scheme.unwrap_or(Palette::FALLBACK).for_mode(light),
         1 => Palette::FALLBACK.for_mode(light),
+        MATERIAL => GENERATED.get()[usize::from(light)].0,
         _ => THEMES[index - 2].palette(light),
     }
 }
@@ -34,13 +35,32 @@ pub(super) fn accents_for(index: usize, light: bool) -> [Color32; 4] {
     match index {
         0 | 1 if light => LIGHT_ACCENTS,
         0 | 1 => DARK_ACCENTS,
+        MATERIAL => GENERATED.get()[usize::from(light)].1,
         _ => THEMES[index - 2].accents(light),
     }
 }
 
+/// Persisted id of the generated palette, far from the catalog so both can grow.
+pub(super) const MATERIAL: usize = 1000;
+
+type Look = (Palette, [Color32; 4]);
+
+// Dark and light variants of the generated palette.
+thread_local! {
+    static GENERATED: std::cell::Cell<[Look; 2]> = const {
+        std::cell::Cell::new([
+            (Palette::FALLBACK, DARK_ACCENTS),
+            (Palette::FALLBACK, LIGHT_ACCENTS),
+        ])
+    };
+}
+pub(super) fn install_material(looks: [Look; 2]) {
+    GENERATED.set(looks);
+}
+
 // Install the surface and semantic accents together, only when the theme changes.
 thread_local! {
-    static ACTIVE_PALETTE: std::cell::Cell<(Palette, [Color32; 4])> =
+    static ACTIVE_PALETTE: std::cell::Cell<Look> =
         const { std::cell::Cell::new((Palette::FALLBACK, DARK_ACCENTS)) };
 }
 

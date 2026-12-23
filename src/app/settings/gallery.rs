@@ -1,33 +1,60 @@
 //! Full-panel palette picker. The ink covers the old controls before swapping pages.
+use super::controls::center;
 use super::{
-    App, Cue, Pos2, Rect, Stroke, Ui, Vec2, center, control, egui, feedback, label, outline,
-    primary, secondary, slot, tertiary, tr, vec2, with_alpha,
+    App, Cue, Pos2, Rect, Stroke, Ui, Vec2, control, egui, feedback, label, outline, primary,
+    secondary, slot, tertiary, tr, vec2, with_alpha,
 };
-use crate::app::{catalog::THEMES, palette::accents_for};
+use crate::app::{
+    Color32,
+    catalog::THEMES,
+    palette::{MATERIAL, accents_for},
+};
 
 #[derive(Default)]
 pub(super) struct Gallery {
-    pub(super) open: bool,
+    pub(super) sheet: Sheet,
+    from: Sheet,
     started: Option<f64>,
+}
+
+/// A page that covers the whole panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Sheet {
+    #[default]
+    Home,
+    Palettes,
+    Material,
+    Shortcuts,
+}
+impl Sheet {
+    pub(super) fn parent(self) -> Option<Self> {
+        match self {
+            Self::Home => None,
+            Self::Material => Some(Self::Palettes),
+            Self::Palettes | Self::Shortcuts => Some(Self::Home),
+        }
+    }
 }
 
 pub(super) fn name(index: usize) -> &'static str {
     match index {
         0 => "Caelestia",
         1 => "SysDash",
+        MATERIAL => "Material You",
         _ => THEMES[index - 2].name,
     }
 }
 
 impl App {
-    pub(super) fn toggle_gallery(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_sheet(&mut self, ctx: &egui::Context, sheet: Sheet) {
         let gallery = &mut self.panel.gallery;
         if gallery.started.is_some() {
             return;
         }
-        gallery.open = !gallery.open;
+        gallery.from = std::mem::replace(&mut gallery.sheet, sheet);
         gallery.started = (!self.prefs.reduce).then(|| ctx.input(|i| i.time));
         self.panel.reset = false;
+        self.panel.recorder = Default::default();
         if self.sound {
             feedback::play(Cue::Navigate);
         }
@@ -42,7 +69,13 @@ impl App {
         let t = gallery.started.map_or(1., |start| {
             ((ui.input(|i| i.time) - start) / 0.56).clamp(0., 1.) as f32
         });
-        let entering = gallery.open;
+        // The wave falls when going deeper and rises on the way back.
+        let entering = gallery.sheet.parent() == Some(gallery.from);
+        let sheet = if t >= 0.5 {
+            gallery.sheet
+        } else {
+            gallery.from
+        };
         if t < 1. {
             ui.ctx().request_repaint();
         } else {
@@ -53,20 +86,30 @@ impl App {
             child.disable();
             child.set_opacity(ui.opacity());
         }
-        if entering == (t >= 0.5) {
-            self.palette_gallery(&child, r.shrink2(vec2(26., 0.)));
-        } else {
-            self.settings_home(&mut child, r);
+        let body = r.shrink2(vec2(26., 0.));
+        match sheet {
+            Sheet::Home => self.settings_home(&mut child, r),
+            Sheet::Palettes => self.palette_gallery(&child, body),
+            Sheet::Material => self.material_sheet(&child, body),
+            Sheet::Shortcuts => self.shortcut_sheet(&child, body),
         }
         if t < 1. {
             curtain(ui, r, t, entering);
         }
     }
 
-    fn palette_gallery(&mut self, ui: &Ui, body: Rect) {
+    /// Back button, title and a line that can carry a message.
+    pub(super) fn sheet_header(
+        &mut self,
+        ui: &Ui,
+        body: Rect,
+        title: &str,
+        subtitle: &str,
+        color: Color32,
+    ) {
         let p = ui.painter();
         let at = body.min + vec2(21., 43.);
-        let back = tr("Volver a Apariencia", "Back to Appearance");
+        let back = tr("Volver", "Back");
         let (resp, h) = control(
             ui,
             Rect::from_center_size(at, Vec2::splat(42.)),
@@ -82,23 +125,15 @@ impl App {
             p.line_segment([tip, tip + vec2(7., y)], pen);
         }
         if resp.on_hover_text(back).clicked() {
-            self.toggle_gallery(ui.ctx());
+            let parent = self.panel.gallery.sheet.parent().unwrap_or_default();
+            self.show_sheet(ui.ctx(), parent);
         }
-        label(
-            p,
-            body.min + vec2(58., 32.),
-            tr("Paletas", "Palettes"),
-            24.,
-            secondary(),
-        );
-        label(
-            p,
-            body.min + vec2(58., 56.),
-            name(self.prefs.palette),
-            14.,
-            tertiary(),
-        );
+        label(p, body.min + vec2(58., 32.), title, 24., secondary());
+        label(p, body.min + vec2(58., 56.), subtitle, 14., color);
+    }
 
+    pub(super) fn mode_switch(&mut self, ui: &Ui, body: Rect) {
+        let p = ui.painter();
         let mode = Rect::from_min_size(body.right_top() + vec2(-186., 22.), vec2(186., 42.));
         p.rect_filled(mode, 22., with_alpha(secondary(), 15));
         let mut switch = None;
@@ -126,13 +161,31 @@ impl App {
                 switch = Some((i == 1, r.center()));
             }
         }
+        if let Some((light, origin)) = switch {
+            self.set_light(ui.ctx(), light, origin);
+        }
+    }
+
+    fn palette_gallery(&mut self, ui: &Ui, body: Rect) {
+        self.sheet_header(
+            ui,
+            body,
+            tr("Paletas", "Palettes"),
+            name(self.prefs.palette),
+            tertiary(),
+        );
+        self.mode_switch(ui, body);
         // Keep the captured frame consistent when starting a radial reveal.
         let mut choice = None;
-        for index in 0..THEMES.len() + 2 {
-            let (col, columns, y, height) = if index < 2 {
-                (index, 2, 84., 72.)
+        for (i, index) in [0, 1, MATERIAL]
+            .into_iter()
+            .chain(2..THEMES.len() + 2)
+            .enumerate()
+        {
+            let (col, columns, y, height) = if i < 3 {
+                (i, 3, 84., 72.)
             } else {
-                let n = index - 2;
+                let n = i - 3;
                 (n % 4, 4, 170. + (n / 4) as f32 * 73., 63.)
             };
             let row = Rect::from_min_size(body.min + vec2(0., y), vec2(body.width(), height));
@@ -142,12 +195,12 @@ impl App {
             }
         }
         if let Some((index, origin)) = choice {
-            if index != self.prefs.palette {
+            if index == MATERIAL {
+                self.show_sheet(ui.ctx(), Sheet::Material);
+            } else if index != self.prefs.palette {
                 self.prefs.palette = index;
                 self.reveal_theme(ui.ctx(), origin);
             }
-        } else if let Some((light, origin)) = switch {
-            self.set_light(ui.ctx(), light, origin);
         }
     }
 
@@ -180,16 +233,12 @@ impl App {
             p.line_segment([joint, at + vec2(4., -3.)], pen);
         }
         label(p, card.min + vec2(13., 17.), title, 14., pal.secondary);
-        if index < 2 {
+        if index < 2 || index == MATERIAL {
             let detail = match index {
-                0 if self.scheme.is_some() => {
-                    tr("Dinámica · Sigue al sistema", "Dynamic · Follows system")
-                }
-                0 => tr(
-                    "Dinámica · Sin esquema, usa SysDash",
-                    "Dynamic · No scheme, using SysDash",
-                ),
-                _ => tr("Predeterminada", "Default"),
+                0 if self.scheme.is_some() => tr("Sigue al sistema", "Follows the system"),
+                0 => tr("Sin esquema en este equipo", "No scheme on this device"),
+                1 => tr("Colores originales", "Original colors"),
+                _ => tr("De tu fondo o un color", "From wallpaper or color"),
             };
             label(p, card.min + vec2(13., 35.), detail, 12., pal.secondary);
         }

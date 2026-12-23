@@ -22,9 +22,9 @@ impl App {
                 );
                 ui.label(
                     egui::RichText::new(if self.suspended {
-                        tr("En pausa  ·  Ctrl + P", "Paused  ·  Ctrl + P")
+                        super::shell::paused_label()
                     } else {
-                        &uptime
+                        uptime
                     })
                     .color(muted())
                     .size(11.),

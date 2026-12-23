@@ -30,6 +30,7 @@ pub(super) enum Icon {
     EyeOff,
     Layers,
     Heart,
+    Info,
 }
 
 pub(super) fn icon(ui: &mut egui::Ui, kind: Icon, color: Color32, size: f32) {
@@ -149,6 +150,17 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
                 }
                 p.add(egui::Shape::line(points, stroke));
             }
+        }
+        Icon::Info => {
+            p.circle_stroke(c, size * 0.36, stroke);
+            p.circle_filled(c - Vec2::new(0., size * 0.16), size * 0.055, color);
+            p.line_segment(
+                [
+                    c - Vec2::new(0., size * 0.02),
+                    c + Vec2::new(0., size * 0.18),
+                ],
+                stroke,
+            );
         }
         Icon::Heart => {
             p.add(egui::Shape::closed_line(
