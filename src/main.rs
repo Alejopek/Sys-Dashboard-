@@ -27,6 +27,7 @@ fn main() -> eframe::Result {
         setup.power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
     }
+    options.wgpu_options.surface = eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY;
     let use_gl = std::env::var_os("SYSDASH_OPENGL").is_some();
     if use_gl {
         options.renderer = eframe::Renderer::Glow;

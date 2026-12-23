@@ -52,6 +52,14 @@ pub struct Panel {
     reset: bool,
     anchor: Option<Pos2>,
 }
+#[cfg(test)]
+impl Panel {
+    pub(super) fn show_palettes(&mut self) {
+        self.section = 1;
+        self.gallery.sheet = Sheet::Palettes;
+    }
+}
+
 impl Panel {
     pub fn visible(&self) -> bool {
         self.opened.is_some()
@@ -609,6 +617,8 @@ mod tests {
         click(&mut app, 665., 245.);
         assert_eq!(app.panel.section, 4);
         assert_eq!(app.prefs.start, 4);
+        click(&mut app, 310., 455.);
+        assert!(app.prefs.seconds && !app.prefs.twelve);
         click(&mut app, 560., 455.);
         assert!(!app.prefs.english);
         assert_eq!(pages()[6].2, "Procesos");

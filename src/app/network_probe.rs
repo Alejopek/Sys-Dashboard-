@@ -5,6 +5,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
+    thread::Thread,
     time::Duration,
 };
 
@@ -16,13 +17,14 @@ pub(super) struct Reading {
 pub(super) struct Probe {
     enabled: Arc<AtomicBool>,
     readings: Receiver<Reading>,
+    worker: Thread,
 }
 impl Probe {
     pub(super) fn start() -> Self {
         let (tx, readings) = mpsc::sync_channel(1);
         let enabled = Arc::new(AtomicBool::new(false));
         let active = Arc::downgrade(&enabled);
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             while let Some(flag) = active.upgrade() {
                 if flag.load(Ordering::Relaxed) {
                     let (ping, jitter) = ping_stats();
@@ -36,13 +38,22 @@ impl Probe {
                     }
                 }
                 drop(flag);
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::park_timeout(Duration::from_secs(5));
             }
-        });
-        Self { enabled, readings }
+        })
+        .thread()
+        .clone();
+        Self {
+            enabled,
+            readings,
+            worker,
+        }
     }
     pub(super) fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Relaxed);
+        // Wakes the worker on activation so the page does not wait out its nap.
+        if !self.enabled.swap(enabled, Ordering::Relaxed) && enabled {
+            self.worker.unpark();
+        }
     }
     pub(super) fn try_read(&self) -> Option<Reading> {
         self.readings.try_recv().ok()

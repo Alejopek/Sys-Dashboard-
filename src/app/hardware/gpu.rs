@@ -343,10 +343,8 @@ impl NvidiaProbe {
                         .collect();
                     if !awake.is_empty()
                         && let Some(reading) = nvidia_smi(&awake.join(","))
-                        && matches!(
-                            tx.try_send(reading),
-                            Err(mpsc::TrySendError::Disconnected(_))
-                        )
+                        // Blocks while nobody reads, as when the window is hidden.
+                        && tx.send(reading).is_err()
                     {
                         break;
                     }

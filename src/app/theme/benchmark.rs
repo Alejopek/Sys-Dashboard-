@@ -1,7 +1,7 @@
 //! Run with cargo test --release --locked benchmark_gallery -- --ignored --nocapture.
 use super::*;
 use crate::app::{install_palette, settings};
-use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+use egui::{Event, Modifiers, pos2, vec2};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -56,21 +56,11 @@ fn benchmark_gallery() {
         false,
     );
     assert!(app.panel.visible());
-    for pos in [pos2(450., 245.), pos2(740., 567.), pos2(430., 345.)] {
-        for down in [None, None, Some(true), Some(false), None] {
-            let mut events = vec![Event::PointerMoved(pos)];
-            if let Some(pressed) = down {
-                events.push(Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-            }
-            draw(&mut app, events, false);
-        }
+    // Opened directly: pointer coordinates went stale with every layout change.
+    app.panel.show_palettes();
+    for _ in 0..3 {
+        draw(&mut app, vec![], false);
     }
-    assert_eq!(app.prefs.palette, 3);
     app.prefs.reduce = false;
     for animated in [false, true] {
         let mut samples = Vec::new();

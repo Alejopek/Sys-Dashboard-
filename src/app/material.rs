@@ -314,7 +314,12 @@ impl App {
             {
                 // Remembered so the next start does not flash another color.
                 self.prefs.material_wallpaper = seed as usize;
-                self.save_prefs();
+                // Only this key: a full save would undo settings changed in another window.
+                if let Err(e) =
+                    super::database::save_value(&self.db, "material_wallpaper", seed as i64)
+                {
+                    self.error = Some(e.to_string());
+                }
             }
         }
         if self

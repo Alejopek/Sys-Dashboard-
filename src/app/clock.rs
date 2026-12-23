@@ -10,8 +10,15 @@ fn rolling_time(
     current: chrono::NaiveTime,
     phase: f32,
 ) {
-    let twelve = settings::current().twelve;
-    let fmt = if twelve { "%I:%M:%S" } else { "%H:%M:%S" };
+    let settings::Preferences {
+        twelve, seconds, ..
+    } = settings::current();
+    let fmt = match (twelve, seconds) {
+        (true, true) => "%I:%M:%S",
+        (true, false) => "%I:%M",
+        (false, true) => "%H:%M:%S",
+        (false, false) => "%H:%M",
+    };
     if twelve {
         ui.painter().text(
             rect.right_center(),
@@ -32,7 +39,8 @@ fn rolling_time(
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let t = if settings::current().reduce
+    let t = if old == new
+        || settings::current().reduce
         || settings::paused()
         || !ui.input(|i| i.focused)
         || ui.ctx().memory(|m| m.top_modal_layer().is_some())
@@ -45,12 +53,15 @@ fn rolling_time(
     if t < 1. {
         ui.ctx().request_repaint_after(Duration::from_millis(32));
     } else {
-        ui.ctx()
-            .request_repaint_after(Duration::from_secs_f32((1. - phase).max(0.001)));
+        // Sleep until the next visible change.
+        let whole = if seconds { 0 } else { 59 - current.second() };
+        ui.ctx().request_repaint_after(Duration::from_secs_f32(
+            whole as f32 + (1. - phase).max(0.001),
+        ));
     }
     let p = ui.painter_at(rect);
     for (i, (a, b)) in old.chars().zip(new.chars()).enumerate() {
-        let x = rect.left() + (i as f32 + 0.5) * rect.width() / 8.;
+        let x = rect.left() + (i as f32 + 0.5) * rect.width() / new.len() as f32;
         let draw = |digit: char, offset: f32| {
             p.text(
                 Pos2::new(x, rect.center().y + offset * rect.height()),
@@ -71,9 +82,15 @@ fn rolling_time(
 
 pub(super) fn clock_widget(ui: &mut egui::Ui) {
     let now = chrono::Local::now();
+    let digits = if settings::current().seconds {
+        153.
+    } else {
+        104.
+    };
     if ui.available_width() < 320. {
         if ui.available_width() >= 158. {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(156., 42.), egui::Sense::hover());
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(digits + 3., 42.), egui::Sense::hover());
             rolling_time(
                 ui,
                 rect,
@@ -107,7 +124,7 @@ pub(super) fn clock_widget(ui: &mut egui::Ui) {
         chrono::Weekday::Sat => tr("Sábado", "Saturday"),
         chrono::Weekday::Sun => tr("Domingo", "Sunday"),
     };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(316., 66.), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(digits + 163., 66.), egui::Sense::hover());
     paint_glass_surface(ui, rect, 18.);
     let mut content = ui.new_child(
         egui::UiBuilder::new()
@@ -115,7 +132,7 @@ pub(super) fn clock_widget(ui: &mut egui::Ui) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     content.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        let (clock, _) = ui.allocate_exact_size(Vec2::new(153., 38.), egui::Sense::hover());
+        let (clock, _) = ui.allocate_exact_size(Vec2::new(digits, 38.), egui::Sense::hover());
         let previous = now - chrono::TimeDelta::seconds(1);
         let phase = now.nanosecond() as f32 / 1e9;
         rolling_time(ui, clock, previous.time(), now.time(), phase);
@@ -144,6 +161,10 @@ mod tests {
     use super::*;
     #[test]
     fn clock_rolls_changed_digits_at_midnight() {
+        let saved = (settings::current(), settings::paused());
+        let mut prefs = saved.0;
+        prefs.seconds = true;
+        settings::activate(prefs, false);
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(Pos2::new(10., 40.), Vec2::new(153., 38.));
         let prev = chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap();
@@ -169,5 +190,24 @@ mod tests {
                 assert!(digits[1].pos.y < digits[0].pos.y);
             }
         }
+        // Without seconds nothing moves, or asks for a frame, until the minute changes.
+        prefs.seconds = false;
+        settings::activate(prefs, false);
+        let ctx = egui::Context::default();
+        let at = |second| chrono::NaiveTime::from_hms_opt(10, 20, second).unwrap();
+        let draw = || {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                rolling_time(ui, rect, at(9), at(10), 0.07)
+            });
+            output.textures_delta.clear();
+            output
+        };
+        draw();
+        draw();
+        let output = draw();
+        assert_eq!(output.shapes.len(), 5);
+        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(delay > Duration::from_secs(45), "{delay:?}");
+        settings::activate(saved.0, saved.1);
     }
 }

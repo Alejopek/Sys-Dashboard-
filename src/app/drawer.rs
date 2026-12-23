@@ -550,6 +550,8 @@ impl App {
                                         tr("Solo lectura", "Read-only")
                                     } else if self.suspended {
                                         tr("Monitor en pausa", "Monitoring paused")
+                                    } else if self.kill_failed == Some(row.identity()) {
+                                        tr("No se pudo finalizar", "Could not end it")
                                     } else if confirmed {
                                         tr("Confirmar finalización", "Confirm termination")
                                     } else {
@@ -566,7 +568,10 @@ impl App {
                                 .corner_radius(14.),
                             )
                             .clicked()
+                            // A held key repeats "clicks"; it must never confirm a kill.
+                            && !ui.input(|i| key_repeated(&i.events))
                         {
+                            self.kill_failed = None;
                             if self.prefs.confirm && !confirmed {
                                 self.confirm = Some((row.pid, row.started, Instant::now()));
                                 return;
@@ -581,11 +586,7 @@ impl App {
                                 .filter(|p| p.start_time() == row.started)
                             {
                                 if !process.kill() {
-                                    self.error = Some(trf!(
-                                        "No se pudo finalizar el proceso {}",
-                                        "Could not end process {}",
-                                        row.pid
-                                    ));
+                                    self.kill_failed = Some(row.identity());
                                 } else {
                                     self.process_drawer_open = false;
                                 }
@@ -651,6 +652,20 @@ fn process_detail_chip(ui: &mut egui::Ui, width: f32, label: &str, value: String
     );
 }
 
+fn key_repeated(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Enter | egui::Key::Space,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        )
+    })
+}
+
 fn detail_section(ui: &mut egui::Ui, title: &str, value: &str) {
     ui.add_space(6.);
     ui.label(egui::RichText::new(title).color(muted()).size(12.));
@@ -666,6 +681,20 @@ fn detail_section(ui: &mut egui::Ui, title: &str, value: &str) {
 mod tests {
     use super::*;
     use crate::app::{ProcessRow, install_palette, palette, settings};
+
+    #[test]
+    fn only_a_fresh_key_press_can_end_a_process() {
+        let key = |key, repeat| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Default::default(),
+        };
+        assert!(!key_repeated(&[key(egui::Key::Enter, false)]));
+        assert!(key_repeated(&[key(egui::Key::Enter, true)]));
+        assert!(key_repeated(&[key(egui::Key::Space, true)]));
+    }
 
     #[test]
     fn follow_in_readonly_mode_reopens_only_the_same_process() {

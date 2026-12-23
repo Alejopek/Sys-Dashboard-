@@ -448,7 +448,6 @@ pub fn requested_page() -> Option<Page> {
 pub fn run_resident() {
     let mut prefs = Preferences::load(&database::open());
     prefs.gpu |= gpu::Gpus::discover(Path::new("/sys")).has_dedicated();
-    let (retire, retired) = mpsc::channel();
     let path = socket();
     if let Some(path) = &path {
         // Another resident must leave before this one owns the socket.
@@ -456,23 +455,15 @@ pub fn run_resident() {
         let _ = std::fs::remove_file(path);
         if let Ok(listener) = UnixListener::bind(path) {
             std::thread::spawn(move || {
-                let _ = listener.accept();
-                let _ = retire.send(());
+                if listener.accept().is_ok() {
+                    // Another process took over and may already own the socket path.
+                    std::process::exit(0);
+                }
             });
         }
     }
     let tray = Tray::start(prefs, false, None);
-    let action = loop {
-        if retired.try_recv().is_ok() {
-            // Another process took over and may already own the socket path.
-            return;
-        }
-        match tray.actions.recv_timeout(Duration::from_millis(250)) {
-            Ok(action) => break action,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break Action::Quit,
-        }
-    };
+    let action = tray.actions.recv().unwrap_or(Action::Quit);
     if let Some(path) = path {
         let _ = std::fs::remove_file(path);
     }

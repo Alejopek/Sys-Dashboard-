@@ -390,48 +390,27 @@ impl App {
             amber(),
         );
         self.shortcut_entry(ui, slot(mid, 1, 2));
-        switch(
+        let clock = [
+            ("AM/PM", self.prefs.twelve),
+            (tr("Segundos", "Seconds"), self.prefs.seconds),
+        ];
+        match chips(ui, slot(low, 0, 2), tr("Reloj", "Clock"), clock, purple()) {
+            Some(0) => self.prefs.twelve = !self.prefs.twelve,
+            Some(_) => self.prefs.seconds = !self.prefs.seconds,
+            None => {}
+        }
+        let languages = [
+            ("Español", !self.prefs.english),
+            ("English", self.prefs.english),
+        ];
+        if let Some(i) = chips(
             ui,
-            slot(low, 0, 2),
-            Icon::Clock,
-            tr("Reloj de 12 horas", "12-hour clock"),
-            tr("Mostrar AM y PM", "Show AM and PM"),
-            &mut self.prefs.twelve,
-            purple(),
-        );
-        let a = slot(low, 1, 2);
-        ui.painter().rect_filled(a, 18., with_alpha(blue(), 14));
-        label(
-            ui.painter(),
-            a.left_center() + vec2(16., 0.),
+            slot(low, 1, 2),
             tr("Idioma", "Language"),
-            15.,
-            secondary(),
-        );
-        let choices = a.shrink2(vec2(10., 17.)).with_min_x(a.left() + 102.);
-        for (i, name) in ["Español", "English"].into_iter().enumerate() {
-            let r = slot(choices, i, 2);
-            let selected = self.prefs.english == (i == 1);
-            let (resp, h) = control(ui, r, name, Some(selected), blue());
-            if resp.clicked() {
-                self.prefs.english = i == 1;
-            }
-            ui.painter().rect_filled(
-                r,
-                22.,
-                if selected {
-                    blue()
-                } else {
-                    with_alpha(blue(), (16. + 24. * h) as u8)
-                },
-            );
-            center(
-                ui.painter(),
-                r.center(),
-                name,
-                14.,
-                if selected { primary() } else { secondary() },
-            );
+            languages,
+            blue(),
+        ) {
+            self.prefs.english = i == 1;
         }
     }
 
@@ -464,4 +443,42 @@ impl App {
         );
         center(p, r.right_center() - vec2(22. - h * 3., 0.), "›", 23., c);
     }
+}
+
+/// A titled card with two pills. Returns the clicked one.
+fn chips(ui: &Ui, a: Rect, title: &str, choices: [(&str, bool); 2], c: Color32) -> Option<usize> {
+    ui.painter().rect_filled(a, 18., with_alpha(c, 14));
+    label(
+        ui.painter(),
+        a.left_center() + vec2(16., 0.),
+        title,
+        15.,
+        secondary(),
+    );
+    let area = a.shrink2(vec2(10., 17.)).with_min_x(a.left() + 102.);
+    let mut clicked = None;
+    for (i, (name, selected)) in choices.into_iter().enumerate() {
+        let r = slot(area, i, 2);
+        let (resp, h) = control(ui, r, name, Some(selected), c);
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+        ui.painter().rect_filled(
+            r,
+            22.,
+            if selected {
+                c
+            } else {
+                with_alpha(c, (16. + 24. * h) as u8)
+            },
+        );
+        center(
+            ui.painter(),
+            r.center(),
+            name,
+            14.,
+            if selected { primary() } else { secondary() },
+        );
+    }
+    clicked
 }

@@ -19,7 +19,11 @@ fn connect() -> Connection {
             config.join("Sys Dashboard/database.sqlite"),
         ] {
             if legacy.exists() {
-                let _ = std::fs::copy(legacy, &database_file);
+                // A partial copy must not pass for the migrated database.
+                let partial = db_path.join("database.sqlite.partial");
+                if std::fs::copy(legacy, &partial).is_ok() {
+                    let _ = std::fs::rename(partial, &database_file);
+                }
                 break;
             }
         }
@@ -30,6 +34,8 @@ fn connect() -> Connection {
 
 pub(super) fn open() -> Connection {
     let db = connect();
+    // Keeps the once-a-minute insert from stalling the UI thread on fsync.
+    let _ = db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
     let _ = db.execute_batch("CREATE TABLE IF NOT EXISTS stats (id INTEGER PRIMARY KEY AUTOINCREMENT, cpu REAL, ram REAL, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)");
     let _ = db.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value INTEGER NOT NULL)",
@@ -47,7 +53,7 @@ pub(super) fn flag(db: &Connection, key: &str, default: bool) -> bool {
 }
 pub(super) fn history(db: &Connection) -> Vec<(f32, f32)> {
     let history = db
-        .prepare("SELECT cpu, ram FROM stats ORDER BY timestamp DESC LIMIT 100")
+        .prepare("SELECT cpu, ram FROM stats ORDER BY id DESC LIMIT 100")
         .and_then(|mut stmt| {
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
@@ -57,6 +63,13 @@ pub(super) fn history(db: &Connection) -> Vec<(f32, f32)> {
 }
 
 pub(super) fn save_flag(db: &Connection, key: &str, value: bool) -> rusqlite::Result<usize> {
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES (?1,?2)",
+        rusqlite::params![key, value],
+    )
+}
+
+pub(super) fn save_value(db: &Connection, key: &str, value: i64) -> rusqlite::Result<usize> {
     db.execute(
         "INSERT OR REPLACE INTO settings(key,value) VALUES (?1,?2)",
         rusqlite::params![key, value],

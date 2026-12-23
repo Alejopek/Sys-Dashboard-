@@ -37,7 +37,7 @@ flowchart LR
 | `src/app/shortcuts.rs` | `Action`, `Shortcuts`, validation, storage format, key capture and dispatch |
 | `src/app/updates.rs` | AUR version check through `curl`, `xdg-open` links and the prefilled issue |
 | `src/app/shapes.rs` | Scalloped badges, liquid fills, thermometers, tick dials, chips and the 30 fps `settle` easing |
-| `src/app/network_probe.rs` | Detached worker thread polling `ping` and `ip` every 5 s over a bounded `sync_channel(1)` |
+| `src/app/network_probe.rs` | Detached worker thread polling `ping` and `ip` every 5 s, only while the Network page is open, over a bounded `sync_channel(1)` |
 | `src/app/database.rs` | SQLite path resolution, legacy config-dir copy migration, schema creation, `stats` and `settings` queries (in-memory under `#[cfg(test)]` or open failure) |
 | `src/app/dashboard.rs` | Overview page: 4 summary cards (CPU, Memory, Download, Battery or Process count), live CPU chart, SQLite history chart, Top 5 processes |
 | `src/app/views.rs` | Shared `stat()`, responsive `grid()`, and `tile()` helpers for hardware pages |
@@ -61,7 +61,7 @@ flowchart LR
 | `src/app/settings/sections.rs` | Contents for Monitor, Appearance, Processes, and General tabs |
 | `src/app/settings/timeline.rs` | Thread-local `TIMES` queue converting real sample `Instant`s into x-axis fractions and elapsed chart spans |
 | `src/app/charts.rs` | Shared `draw_chart` / `draw_chart_with_height` renderer (`Percent`, `Bytes`, `Memory { floor }`, `Frequency`), grid ticks, hover crosshair/tooltip |
-| `src/app/clock.rs` | Rolling-digit clock (12/24 h) and localized date card |
+| `src/app/clock.rs` | Rolling-digit clock (12/24 h, seconds optional and off by default) and localized date card. It requests a frame only when a visible digit changes |
 | `src/app/widgets.rs` | `panel_icon`, `paint_glass_surface`, `reveal`, gradient `area`, and `summary_cards` |
 | `src/app/icons.rs` | Procedural vector icons (`enum Icon`, `icon`, `paint_icon`) |
 | `src/app/format.rs` | `bytes`, `compact_bytes`, `format_duration`, `average`, `speed` |
@@ -96,7 +96,7 @@ flowchart LR
 3. If `theme_pending` is set, installs the resolved palette and reapplies `egui::Visuals` before rendering.
 4. Every `500 ms`, checks `metadata.modified()` on the Caelestia scheme path; if changed, re-parses it and reapplies immediately before rendering when `prefs.palette == 0`.
 5. Before the palette swap, `sync_material` applies wallpaper or preference changes. After it, `run_shortcuts` dispatches `prefs.shortcuts`, so a theme shortcut captures the outgoing colors for the radial reveal. While a row records, every key goes to the recorder.
-6. Computes `suspended = paused || (prefs.auto_pause && (!focused || minimized))`, updates `settings::activate(prefs, suspended)`, and calls `probe.set_enabled(!suspended)`.
+6. Computes `suspended = paused || (prefs.auto_pause && (!focused || minimized))`, updates `settings::activate(prefs, suspended)`, and calls `probe.set_enabled(!suspended && page == Page::Network)`.
 7. Runs `self.refresh()` when `sample_times.is_empty()` or `(!suspended && last_tick.elapsed() >= interval)`. Keeps up to `120` sample `Instant`s and mirrors them into `settings::timeline`.
 8. Requests repaint after `1 s` when suspended, or `interval.saturating_sub(last_tick.elapsed())` when active.
 9. Renders sidebar (`liquid::frame` continuous contour + `SidebarMotion`), central scrollable page (with scrollbars hidden), page-scoped hardware refreshes, right-edge process drawer, Settings modal, and transition audio cues (`Cue::Navigate`, `Cue::Open`, `Cue::Close`).
@@ -304,7 +304,7 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 - **Linux-specific collectors**: `sensors.rs` reads `/proc` and `/sys` directly, and `network_probe.rs` / `feedback.rs` invoke `ip`, `ping`, `pw-play`, and `paplay` with no cross-platform abstraction.
 - **Synchronous initial interface lookup**: `App::new` calls `network_probe::interface_addresses()` once on the UI thread before the periodic worker takes over.
 - **Hardcoded ping target**: `ping_stats()` probes `1.1.1.1` (2 ICMP packets, 1 s timeout every 5 s). Offline or ICMP-filtered environments display `N/A` and clear latency/jitter history.
-- **Unbounded `stats` table on disk**: A row is appended every 60 s while running and not suspended. Only the startup `SELECT ... ORDER BY timestamp DESC LIMIT 100` query bounds in-memory history.
+- **Unbounded `stats` table on disk**: A row is appended every 60 s while running and not suspended. Only the startup `SELECT ... ORDER BY id DESC LIMIT 100` query bounds in-memory history.
 - **Sensor coverage depends on the driver**: AMD CPUs have no per-core temperature, Intel integrated graphics share the package sensor, and `nouveau` reports little more than temperature.
 - **Untested hardware paths**: AMD and NVIDIA readers are covered by fixtures, not by real cards.
 - **Shared RSS is separate from composition**: the composition counts physical pages once, while process and application rows add resident memory.

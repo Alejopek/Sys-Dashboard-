@@ -139,7 +139,8 @@ impl eframe::App for App {
             || (self.prefs.auto_pause
                 && ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false)));
         settings::activate(self.prefs, self.suspended);
-        self.probe.set_enabled(!self.suspended);
+        self.probe
+            .set_enabled(!self.suspended && self.page == Page::Network);
         let interval = Duration::from_millis(self.prefs.interval());
         let due = self.sample_times.is_empty()
             || (!self.suspended && self.last_tick.elapsed() >= interval);
@@ -224,6 +225,7 @@ impl eframe::App for App {
                             if entering {
                                 self.temperature_history.clear();
                                 self.watts_history.clear();
+                                self.cpu_sensors.clear();
                             }
                             self.refresh_cpu_sensors();
                         }

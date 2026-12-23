@@ -83,7 +83,10 @@ impl Energy {
             self.range
                 .and_then(|max| max.checked_sub(start)?.checked_add(value))
         })?;
-        (seconds > 0.05).then(|| (spent as f64 / 1e6 / seconds) as f32)
+        // A counter reset looks like a wrap and would read as kilowatts.
+        (seconds > 0.05)
+            .then(|| (spent as f64 / 1e6 / seconds) as f32)
+            .filter(|watts| *watts < 2000.)
     }
 }
 
@@ -125,6 +128,17 @@ impl Drop for Fixture {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_reset_counter_is_not_reported_as_kilowatts() {
+        let files = Fixture::new("energy-reset");
+        files.write("energy_uj", "5000000000");
+        let mut rail = Energy::new(files.root().join("energy_uj"), Some(262_143_328_850));
+        let now = Instant::now();
+        assert_eq!(rail.watts(now), None);
+        files.write("energy_uj", "1000000");
+        assert_eq!(rail.watts(now + Duration::from_secs(1)), None);
+    }
 
     #[test]
     fn energy_counter_becomes_watts_and_survives_wraparound() {

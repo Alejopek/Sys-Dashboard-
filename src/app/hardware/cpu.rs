@@ -41,6 +41,13 @@ pub struct CpuSensors {
 }
 
 impl CpuSensors {
+    /// Forgets counter readings so the next one does not average the time away.
+    pub fn clear(&mut self) {
+        for rail in self.rails.iter_mut().chain(&mut self.graphics_rail) {
+            rail.last = None;
+        }
+    }
+
     pub fn discover(sys: &Path) -> Self {
         let mut result = Self::default();
         let mut labels = HashMap::new();

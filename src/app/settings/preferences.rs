@@ -48,6 +48,8 @@ pub struct Preferences {
     pub confirm: bool,
     pub readonly: bool,
     pub twelve: bool,
+    /// Show and animate the seconds. Costs a few extra frames every second.
+    pub seconds: bool,
     pub bits: bool,
     pub(super) fahrenheit: bool,
     pub opaque: bool,
@@ -80,6 +82,7 @@ impl Default for Preferences {
             confirm: true,
             readonly: false,
             twelve: false,
+            seconds: false,
             bits: false,
             fahrenheit: false,
             opaque: true,
@@ -97,7 +100,7 @@ impl Preferences {
             self.material_wallpaper
         }) as u32
     }
-    fn flags(&mut self) -> [(&'static str, &mut bool); 16] {
+    fn flags(&mut self) -> [(&'static str, &mut bool); 17] {
         [
             ("english", &mut self.english),
             ("opaque", &mut self.opaque),
@@ -110,6 +113,7 @@ impl Preferences {
             ("confirm", &mut self.confirm),
             ("readonly", &mut self.readonly),
             ("twelve", &mut self.twelve),
+            ("seconds", &mut self.seconds),
             ("bits", &mut self.bits),
             ("fahrenheit", &mut self.fahrenheit),
             ("gpu_integrated", &mut self.gpu),
@@ -152,17 +156,27 @@ impl Preferences {
                 *value = v;
             }
         }
-        for (i, (_, action)) in shortcuts::ACTIONS.into_iter().enumerate() {
-            let stored = db.query_row(
+        let stored = shortcuts::ACTIONS.map(|(_, action)| {
+            db.query_row(
                 "SELECT keys FROM shortcuts WHERE action=?1",
                 [action],
                 |r| r.get::<_, String>(0),
-            );
-            if let Some(combo) = stored.ok().and_then(|text| shortcuts::decode(&text)) {
-                // Releases can add defaults, so the first owner keeps a repeated combination.
-                if combo.is_none() || !p.shortcuts.0[..i].contains(&combo) {
-                    p.shortcuts.0[i] = combo;
-                }
+            )
+            .ok()
+            .and_then(|text| shortcuts::decode(&text))
+        });
+        for (i, combo) in stored.into_iter().enumerate() {
+            // Releases can add defaults, so the first owner keeps a repeated combination.
+            if let Some(combo) = combo
+                && (combo.is_none() || !p.shortcuts.0[..i].contains(&combo))
+            {
+                p.shortcuts.0[i] = combo;
+            }
+        }
+        // A default that was never stored gives way to a stored choice.
+        for (i, own) in stored.iter().enumerate() {
+            if own.is_none() && stored.contains(&Some(p.shortcuts.0[i])) {
+                p.shortcuts.0[i] = None;
             }
         }
         for (k, v) in p.flags() {
@@ -252,6 +266,19 @@ pub fn degrees(t: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_shortcut_wins_over_an_unstored_default() {
+        let db = crate::app::database::open();
+        let pause = Preferences::default().shortcuts.0[1].unwrap();
+        db.execute(
+            "INSERT INTO shortcuts VALUES('settings', ?1)",
+            [shortcuts::encode(Some(pause))],
+        )
+        .unwrap();
+        let shortcuts = Preferences::load(&db).shortcuts.0;
+        assert_eq!((shortcuts[0], shortcuts[1]), (Some(pause), None));
+    }
 
     #[test]
     fn palette_migrates_legacy_choice_until_first_save() {
