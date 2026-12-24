@@ -146,7 +146,14 @@ impl App {
             }
             .to_owned()
         };
-        let no_sensor = || tr("Sin sensor", "No sensor").to_owned();
+        let no_sensor = || {
+            if gpu.asleep {
+                tr("Para ahorrar energía", "To save power")
+            } else {
+                tr("Sin sensor", "No sensor")
+            }
+            .to_owned()
+        };
         let mut clock = stat(
             tr("Frecuencia", "Clock"),
             Icon::Chart,
