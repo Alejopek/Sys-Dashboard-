@@ -2900,7 +2900,7 @@ dependencies = [
 
 [[package]]
 name = "sys-dashboard"
-version = "1.9.1"
+version = "1.9.2"
 dependencies = [
  "chrono",
  "dirs",
