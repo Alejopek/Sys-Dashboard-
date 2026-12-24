@@ -2,7 +2,23 @@ mod app;
 use app::App;
 use eframe::egui;
 
+/// By default glibc raises these limits after every large image, and then each thread that
+/// decoded one keeps megabytes that nobody uses.
+fn return_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            safe fn mallopt(option: i32, value: i32) -> i32;
+        }
+        const M_TRIM_THRESHOLD: i32 = -1;
+        const M_MMAP_THRESHOLD: i32 = -3;
+        mallopt(M_TRIM_THRESHOLD, 1 << 20);
+        mallopt(M_MMAP_THRESHOLD, 1 << 20);
+    }
+}
+
 fn main() -> eframe::Result {
+    return_freed_memory();
     if std::env::args().any(|arg| arg == app::tray::RESIDENT_FLAG) {
         app::tray::run_resident();
         return Ok(());
