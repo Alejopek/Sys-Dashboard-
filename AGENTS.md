@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.9.0`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
+Actionable guidance for coding agents working in **SysDash** (`sys-dashboard` `1.9.1`), a native Linux desktop system monitor written in Rust (edition `2024`). It runs directly via `eframe`/`wgpu`/`glow`—there is no Electron, Node.js, or web server.
 
 For workflow and conventions, see [CONTRIBUTING.md](CONTRIBUTING.md). For design details, data flow, and extension recipes, see [docs/architecture.md](docs/architecture.md). Release steps live in [docs/releasing.md](docs/releasing.md).
 
