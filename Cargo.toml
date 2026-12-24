@@ -25,3 +25,7 @@ material-colors = { version = "0.4.2", default-features = false, features = ["st
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# eframe 0.37 plus a patch that skips frames already on screen. See vendor/README.md.
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }
