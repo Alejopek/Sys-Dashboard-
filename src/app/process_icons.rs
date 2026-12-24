@@ -111,7 +111,7 @@ impl Worker {
             let dirs = Arc::new(icon_dirs(&roots));
             let _ = index.set(apps);
             ctx.request_repaint();
-            // Many SVG icons each wait for a helper process, so a grid fills faster with several.
+            // Detailed SVG icons take tens of milliseconds, so a grid fills faster with several.
             let queue = Arc::new(Mutex::new(queue));
             for _ in 1..DECODERS {
                 let (queue, dirs) = (queue.clone(), dirs.clone());
@@ -140,7 +140,9 @@ fn decoder(
         // The lock is released before decoding.
         let next = queue.lock().ok().and_then(|queue| queue.recv().ok());
         let Some((key, size)) = next else { break };
-        if let Some(image) = load(dirs, &key, size)
+        // One broken file must not take the thread with it.
+        let image = std::panic::catch_unwind(|| load(dirs, &key, size));
+        if let Some(image) = image.ok().flatten()
             && ready.send((key, size, image)).is_err()
         {
             break;
@@ -204,16 +206,67 @@ fn register(apps: &mut HashMap<String, String>, path: &Path, body: &str) {
     }
 }
 
-fn icon_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let theme = dirs::config_dir().and_then(|base| {
-        ["gtk-4.0", "gtk-3.0"].into_iter().find_map(|gtk| {
-            let file = fs::read_to_string(base.join(gtk).join("settings.ini")).ok()?;
-            file.lines().find_map(|line| {
-                let (key, value) = line.split_once('=')?;
-                (key.trim() == "gtk-icon-theme-name").then(|| value.trim().to_owned())
-            })
+/// The value of `key` inside `[section]`.
+fn setting(body: &str, section: &str, key: &str) -> Option<String> {
+    body.lines()
+        .map(str::trim)
+        .skip_while(|line| {
+            line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) != Some(section)
         })
-    });
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == key && !value.trim().is_empty()).then(|| value.trim().to_owned())
+        })
+}
+
+/// The icon theme of the session. Every desktop keeps it in a different place.
+fn icon_theme() -> Option<String> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let config = dirs::config_dir();
+    let file = |path: &str, section: &str, key: &str| {
+        let body = fs::read_to_string(config.as_ref()?.join(path)).ok()?;
+        setting(&body, section, key)
+    };
+    let gtk = || {
+        ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"]
+            .into_iter()
+            .find_map(|path| file(path, "Settings", "gtk-icon-theme-name"))
+    };
+    if desktop.split(':').any(|name| name == "KDE") {
+        // Plasma only writes the theme once it is changed.
+        return file("kdeglobals", "Icons", "Theme")
+            .or_else(|| file("kdedefaults/kdeglobals", "Icons", "Theme"))
+            .or_else(|| Some("breeze".into()));
+    }
+    let schema = if desktop.contains("Cinnamon") {
+        "org.cinnamon.desktop.interface"
+    } else {
+        "org.gnome.desktop.interface"
+    };
+    let stored = || {
+        let result = Command::new("timeout")
+            .args(["-k", "0.1", "1", "gsettings", "get", schema, "icon-theme"])
+            .output()
+            .ok()
+            .filter(|result| result.status.success())?;
+        let name = String::from_utf8(result.stdout).ok()?;
+        Some(name.trim().trim_matches('\'').to_owned()).filter(|name| !name.is_empty())
+    };
+    // GNOME and its relatives ignore the file, and without them the file is what users write.
+    if ["GNOME", "Unity", "Cinnamon", "Budgie", "Pantheon"]
+        .iter()
+        .any(|name| desktop.contains(name))
+    {
+        stored().or_else(gtk)
+    } else {
+        gtk().or_else(stored)
+    }
+}
+
+fn icon_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let theme = icon_theme();
     let icon_roots = dirs::home_dir()
         .map(|home| home.join(".icons"))
         .into_iter()
@@ -225,11 +278,15 @@ fn icon_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
         for theme in &themes {
             for root in &icon_roots {
                 let base = root.join(theme);
+                if !base.is_dir() {
+                    continue;
+                }
                 for category in categories {
                     // Shrinking looks better than enlarging, and the hero asks for 192 pixels.
                     for size in [128, 256, 96, 512, 64, 48, 1024, 32, 24, 16] {
                         dirs.push(base.join(format!("{size}x{size}/{category}")));
                         dirs.push(base.join(format!("{category}/{size}")));
+                        dirs.push(base.join(format!("{size}/{category}")));
                     }
                     dirs.push(base.join("scalable").join(category));
                 }
@@ -239,7 +296,17 @@ fn icon_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
     add(&mut dirs, &["apps"]);
     let others = dirs.len();
     // Some applications are only drawn as another kind of icon.
-    add(&mut dirs, &["categories", "legacy", "mimetypes", "devices"]);
+    add(
+        &mut dirs,
+        &[
+            "categories",
+            "preferences",
+            "legacy",
+            "places",
+            "mimetypes",
+            "devices",
+        ],
+    );
     let pixmaps = roots.iter().map(|p| p.join("pixmaps"));
     dirs.splice(others..others, pixmaps);
     dirs.retain(|p| p.is_dir());
@@ -331,33 +398,12 @@ fn decode(path: &Path, size: u32) -> Option<egui::ColorImage> {
     if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
         return None;
     }
-    let bytes = match path.extension()?.to_str()? {
-        "png" => fs::read(path).ok()?,
-        "svg" => {
-            // Optional librsvg helper. Never invoke a shell or the launcher's Exec.
-            let result = Command::new("timeout")
-                .args([
-                    "-k",
-                    "0.1",
-                    "0.5",
-                    "rsvg-convert",
-                    "-a",
-                    "-w",
-                    &size.to_string(),
-                    "-h",
-                    &size.to_string(),
-                    "--",
-                ])
-                .arg(path)
-                .output()
-                .ok()?;
-            if !result.status.success() {
-                return None;
-            }
-            result.stdout
-        }
+    let bytes = fs::read(path).ok()?;
+    match path.extension()?.to_str()? {
+        "png" => {}
+        "svg" => return vector(&bytes, size),
         _ => return None,
-    };
+    }
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(1024);
@@ -368,6 +414,30 @@ fn decode(path: &Path, size: u32) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [w as usize, h as usize],
         thumbnail.as_raw(),
+    ))
+}
+
+/// Draw an SVG centered in a square. References to other files are never followed.
+fn vector(bytes: &[u8], size: u32) -> Option<egui::ColorImage> {
+    use resvg::{tiny_skia, usvg};
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+    };
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let scale = size as f32 / w.max(h);
+    let side = size as f32;
+    let place = tiny_skia::Transform::from_scale(scale, scale)
+        .post_translate((side - w * scale) / 2., (side - h * scale) / 2.);
+    let mut pixels = tiny_skia::Pixmap::new(size, size)?;
+    resvg::render(&tree, place, &mut pixels.as_mut());
+    let side = size as usize;
+    Some(egui::ColorImage::from_rgba_premultiplied(
+        [side, side],
+        pixels.data(),
     ))
 }
 
@@ -399,5 +469,83 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/hicolor/256x256/apps");
         let icon = load(&[dir], "sys-dashboard", 48).unwrap();
         assert_eq!(icon.size, [48, 48]);
+    }
+
+    #[test]
+    fn vectors_are_centered_and_broken_ones_are_skipped() {
+        let wide = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="#f00"/><image href="/etc/hostname" width="5" height="5"/></svg>"##;
+        let icon = vector(wide, 40).unwrap();
+        assert_eq!(icon.size, [40, 40]);
+        assert_eq!(icon[(20, 20)], egui::Color32::RED);
+        assert_eq!(icon[(20, 4)], egui::Color32::TRANSPARENT);
+        assert_eq!(icon[(20, 36)], egui::Color32::TRANSPARENT);
+        assert!(vector(b"<svg", 40).is_none());
+    }
+
+    #[test]
+    fn settings_are_read_from_their_section() {
+        let body = "[General]\nTheme=no\n\n[Icons]\nTheme = Papirus \n[Other]\nTheme=no";
+        assert_eq!(setting(body, "Icons", "Theme").as_deref(), Some("Papirus"));
+        assert_eq!(setting(body, "Missing", "Theme"), None);
+        assert_eq!(setting("[Icons]\n[X]\nTheme=a", "Icons", "Theme"), None);
+    }
+
+    /// `cargo test vectors_match -- --ignored --nocapture`, with librsvg as the reference.
+    #[test]
+    #[ignore = "needs rsvg-convert and installed icons"]
+    fn vectors_match_librsvg() {
+        let dirs = icon_dirs(&data_roots());
+        let mut worst = Vec::new();
+        let (mut ours, mut slowest) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut files: Vec<_> = dirs
+            .iter()
+            .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == "svg"))
+            .collect();
+        files.sort();
+        files.dedup();
+        let step = files.len().div_ceil(400);
+        for path in files.iter().step_by(step) {
+            let bytes = fs::read(path).unwrap();
+            let start = std::time::Instant::now();
+            let mine = vector(&bytes, 96);
+            ours += start.elapsed();
+            slowest = slowest.max(start.elapsed());
+            let reference = Command::new("rsvg-convert")
+                .args(["-a", "-w96", "-h96"])
+                .arg(path)
+                .output()
+                .unwrap();
+            let Ok(reference) = image::load_from_memory(&reference.stdout) else {
+                continue;
+            };
+            let reference = reference.into_rgba8();
+            let Some(mine) = mine else {
+                worst.push((255., path));
+                continue;
+            };
+            let (w, h) = reference.dimensions();
+            let (dx, dy) = ((96 - w as usize) / 2, (96 - h as usize) / 2);
+            let mut sum = 0.;
+            for (x, y, pixel) in reference.enumerate_pixels() {
+                let [r, g, b, a] = pixel.0;
+                let a = egui::Color32::from_rgba_unmultiplied(r, g, b, a).to_array();
+                let b = mine[(x as usize + dx, y as usize + dy)].to_array();
+                sum += (0..4)
+                    .map(|i| (f32::from(a[i]) - f32::from(b[i])).abs())
+                    .sum::<f32>();
+            }
+            worst.push((sum / (w * h * 4) as f32, path));
+        }
+        worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let bad = worst.iter().filter(|w| w.0 > 8.).count();
+        eprintln!(
+            "{} icons, {bad} differ, {ours:?}, slowest {slowest:?}",
+            worst.len()
+        );
+        for (error, path) in worst.iter().take(12) {
+            eprintln!("{error:.1} {}", path.display());
+        }
     }
 }
