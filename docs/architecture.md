@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the current implementation of **SysDash** (`sys-dashboard` `1.8.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
+This document describes the current implementation of **SysDash** (`sys-dashboard` `1.9.0`) in `src/` so maintainers can reason about data flow, invariants, UI behavior, persistence, and safe extensions.
 
 ## System Overview
 
