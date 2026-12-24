@@ -169,16 +169,47 @@ fn packages() -> Vec<(&'static str, usize)> {
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == "list"))
         .count();
+    let rpm = ["/usr/lib/sysimage/rpm", "/var/lib/rpm"]
+        .iter()
+        .find_map(|dir| rpm_count(&Path::new(dir).join("rpmdb.sqlite")))
+        .unwrap_or(0);
+    let snap = ["/snap", "/var/lib/snapd/snap"]
+        .iter()
+        .map(children)
+        .find(|snaps| !snaps.is_empty())
+        .map_or(0, |snaps| {
+            let mounted = snaps.iter().filter(|snap| snap.join("current").is_dir());
+            mounted.count()
+        });
     let flatpak = dirs(Path::new("/var/lib/flatpak/app"))
         + dirs::data_dir().map_or(0, |data| dirs(&data.join("flatpak/app")));
     [
         ("pacman", dirs(Path::new("/var/lib/pacman/local"))),
         ("dpkg", dpkg),
+        ("rpm", rpm),
+        ("snap", snap),
         ("flatpak", flatpak),
     ]
     .into_iter()
     .filter(|(_, count)| *count > 0)
     .collect()
+}
+
+/// The folder is not writable, so SQLite must not look for a journal.
+fn rpm_count(file: &Path) -> Option<usize> {
+    use rusqlite::{Connection, OpenFlags};
+    if !file.is_file() {
+        return None;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    Connection::open_with_flags(format!("file:{}?immutable=1", file.display()), flags)
+        .and_then(|db| {
+            db.query_row("SELECT count(*) FROM Packages", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .ok()
+        .map(|count| count as usize)
 }
 
 #[cfg(test)]

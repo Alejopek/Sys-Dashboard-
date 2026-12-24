@@ -19,6 +19,7 @@ pub(super) struct Launcher {
     pub try_exec: String,
     pub wm_class: String,
     pub flatpak: Option<String>,
+    pub snap: Option<String>,
     pub appimage_version: Option<String>,
 }
 
@@ -153,6 +154,7 @@ fn parse(id: String, body: &str, desktops: &str) -> Option<Launcher> {
         try_exec: get("TryExec").map(unescape).unwrap_or_default(),
         wm_class: get("StartupWMClass").map(unescape).unwrap_or_default(),
         flatpak: get("X-Flatpak").map(unescape),
+        snap: get("X-SnapInstanceName").map(unescape),
         appimage_version: get("X-AppImage-Version").map(unescape),
         id,
     })
@@ -160,7 +162,7 @@ fn parse(id: String, body: &str, desktops: &str) -> Option<Launcher> {
 
 /// The first group that matches wins, so the order settles launchers with several.
 fn kind(categories: &str) -> Kind {
-    const RULES: [(Kind, &[&str]); 9] = [
+    const RULES: [(Kind, &[&str]); 15] = [
         (Kind::Games, &["Game", "Games"]),
         (Kind::Development, &["Development", "IDE"]),
         (Kind::Office, &["Office"]),
@@ -173,9 +175,67 @@ fn kind(categories: &str) -> Kind {
         ),
         (
             Kind::System,
-            &["System", "Settings", "TerminalEmulator", "PackageManager"],
+            &[
+                "System",
+                "Settings",
+                "TerminalEmulator",
+                "PackageManager",
+                "Monitor",
+                "Security",
+                "HardwareSettings",
+                "DesktopSettings",
+            ],
         ),
         (Kind::Utilities, &["Utility"]),
+        // Launchers without a main category often still say what they do.
+        (
+            Kind::Games,
+            &["ArcadeGame", "ActionGame", "Emulator", "LogicGame"],
+        ),
+        (
+            Kind::Development,
+            &["WebDevelopment", "Building", "Debugger", "GUIDesigner"],
+        ),
+        (
+            Kind::Media,
+            &[
+                "Player",
+                "Music",
+                "Mixer",
+                "Recorder",
+                "TV",
+                "AudioVideoEditing",
+            ],
+        ),
+        (
+            Kind::Graphics,
+            &["Photography", "2DGraphics", "3DGraphics", "RasterGraphics"],
+        ),
+        (
+            Kind::Internet,
+            &[
+                "FileTransfer",
+                "P2P",
+                "RemoteAccess",
+                "VideoConference",
+                "News",
+            ],
+        ),
+        (
+            Kind::Utilities,
+            &[
+                "Accessibility",
+                "Archiving",
+                "Calculator",
+                "Clock",
+                "Documentation",
+                "FileManager",
+                "FileTools",
+                "TextEditor",
+                "TextTools",
+                "Viewer",
+            ],
+        ),
     ];
     RULES
         .iter()

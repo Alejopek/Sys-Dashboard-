@@ -14,9 +14,9 @@ use eframe::egui::{self, Painter, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
 impl Stage<'_> {
     /// The fullest folder is the one that takes the most space.
     fn tide(&self, i: usize) -> f32 {
-        let folders = &self.library.folders;
-        let largest = folders.iter().map(|f| f.size).max().unwrap_or(0).max(1);
-        0.05 + 0.8 * folders[i].size as f32 / largest as f32
+        let weights = self.library.weights();
+        let largest = weights.iter().copied().fold(1., f32::max);
+        0.05 + 0.8 * weights[i] / largest
     }
 
     /// How much of the liquid has risen since the page appeared.
@@ -44,7 +44,10 @@ impl Stage<'_> {
         let width = r.width() - 68.;
         let name = folder.kind.label();
         shapes::fit(p, text - vec2(0., 39.), name, 15., secondary(), width);
-        let about = format!("{}  ·  {}", folder.apps.len(), bytes(folder.size));
+        let about = match folder.size {
+            0 => folder.apps.len().to_string(),
+            size => format!("{}  ·  {}", folder.apps.len(), bytes(size)),
+        };
         let at = text - vec2(0., 21.);
         let about = shapes::fit(p, at, &about, 12., muted(), width);
         let running = folder

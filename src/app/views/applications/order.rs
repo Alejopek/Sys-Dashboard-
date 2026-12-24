@@ -39,6 +39,22 @@ pub(super) fn origin(origin: Origin) -> (Icon, &'static str, &'static str) {
             "AUR",
             tr("Compilado en este equipo", "Built on this computer"),
         ),
+        Origin::Deb | Origin::Rpm => (
+            Icon::Shield,
+            if origin == Origin::Deb { "DEB" } else { "RPM" },
+            tr(
+                "Instalado con el gestor de paquetes",
+                "Installed by the package manager",
+            ),
+        ),
+        Origin::Snap => (
+            Icon::Package,
+            "Snap",
+            tr(
+                "Trae consigo todo lo que necesita",
+                "It brings everything that it needs",
+            ),
+        ),
         Origin::Flatpak => (
             Icon::Package,
             "Flatpak",

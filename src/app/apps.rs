@@ -76,6 +76,9 @@ pub(super) enum Origin {
     Repository,
     /// Built on this machine, which on Arch usually means the AUR.
     Aur,
+    Deb,
+    Rpm,
+    Snap,
     Flatpak,
     AppImage,
     /// A launcher that no package owns.
@@ -121,6 +124,17 @@ pub(super) struct Library {
     /// Only sections with members, in the order of `Kind::ALL`.
     pub folders: Vec<Folder>,
     pub size: u64,
+}
+
+impl Library {
+    /// How much each section weighs: its space, or its applications when no size is known.
+    pub(super) fn weights(&self) -> Vec<f32> {
+        let weight = |folder: &Folder| match self.size {
+            0 => folder.apps.len() as f32,
+            _ => folder.size as f32,
+        };
+        self.folders.iter().map(weight).collect()
+    }
 }
 
 /// What a running application uses right now, helpers included.
@@ -263,6 +277,15 @@ struct Sources {
     /// `applications` directories, the one that wins first.
     launchers: Vec<PathBuf>,
     pacman: PathBuf,
+    dpkg: PathBuf,
+    /// What apt installed on its own.
+    apt: PathBuf,
+    /// Databases of rpm. Only their date is read here.
+    rpm: Vec<PathBuf>,
+    /// Why dnf installed each package.
+    dnf: PathBuf,
+    /// Mounted snaps and their images.
+    snap: [PathBuf; 2],
     /// Flatpak installations.
     flatpak: Vec<PathBuf>,
     home: PathBuf,
@@ -289,6 +312,24 @@ impl Sources {
                 .map(|root| root.join("applications"))
                 .collect(),
             pacman: "/var/lib/pacman/local".into(),
+            dpkg: "/var/lib/dpkg".into(),
+            apt: "/var/lib/apt/extended_states".into(),
+            rpm: ["/usr/lib/sysimage/rpm", "/var/lib/rpm"]
+                .iter()
+                .flat_map(|dir| {
+                    ["rpmdb.sqlite", "Packages.db", "Packages"].map(|f| Path::new(dir).join(f))
+                })
+                .filter(|path| path.is_file())
+                .collect(),
+            dnf: "/usr/lib/sysimage/libdnf5/packages.toml".into(),
+            snap: [
+                ["/snap", "/var/lib/snapd/snap"]
+                    .iter()
+                    .map(PathBuf::from)
+                    .find(|dir| dir.is_dir())
+                    .unwrap_or_default(),
+                "/var/lib/snapd/snaps".into(),
+            ],
             flatpak,
             home: dirs::home_dir().unwrap_or_default(),
             desktops: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
@@ -302,6 +343,9 @@ impl Sources {
             // A package is described after its folder appears. The lock goes away at the end.
             watched.push(self.pacman.with_file_name("db.lck"));
         }
+        watched.push(self.dpkg.join("status"));
+        watched.extend(self.rpm.iter().cloned());
+        watched.extend(self.snap.iter().cloned());
         watched
     }
 
@@ -318,25 +362,39 @@ impl Sources {
                 .iter()
                 .filter_map(|l| l.binary()?.strip_prefix('/'))
                 .collect();
-            let pacman = packages::pacman(&self.pacman, &owned);
+            let mut packages = packages::Packages::default();
+            packages.pacman(&self.pacman, &owned);
+            packages.dpkg(&self.dpkg, &self.apt, &owned);
+            if !self.rpm.is_empty() {
+                packages.rpm(&packages::requested(&self.dnf), &owned);
+            }
+            packages.snap(&self.snap[0], &self.snap[1]);
+            packages.join_pieces();
             let flatpaks = flatpaks
                 .and_then(|worker| worker.join().ok())
                 .unwrap_or_default();
-            self.assemble(launchers, &pacman, &flatpaks)
+            self.assemble(launchers, &packages, &flatpaks)
         })
     }
 
     fn assemble(
         &self,
         launchers: Vec<desktop::Launcher>,
-        pacman: &packages::Pacman,
+        packages: &packages::Packages,
         flatpaks: &HashMap<String, packages::Flatpak>,
     ) -> Scan {
-        let by_id: HashMap<&str, usize> = pacman
-            .packages
+        let by_id: HashMap<&str, usize> = packages
+            .all
             .iter()
             .enumerate()
             .flat_map(|(i, p)| p.launchers.iter().map(move |id| (id.as_str(), i)))
+            .collect();
+        let snaps: HashMap<&str, usize> = packages
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.origin == Origin::Snap)
+            .map(|(i, p)| (p.name.as_str(), i))
             .collect();
         let mut packaged = HashSet::new();
         let mut same: HashMap<([String; 2], Vec<String>), usize> = HashMap::new();
@@ -347,14 +405,17 @@ impl Sources {
             let private = binary
                 .as_deref()
                 .is_some_and(|b| !self.home.as_os_str().is_empty() && self.starts_at_home(b));
-            let listed = by_id.get(launcher.id.as_str()).copied();
+            let listed = match &launcher.snap {
+                Some(name) => snaps.get(name.as_str()).copied(),
+                None => by_id.get(launcher.id.as_str()).copied(),
+            };
             // The package stays represented by this launcher, even when it replaces it.
             packaged.extend(listed);
             let package = if launcher.flatpak.is_some() || private {
                 None
             } else {
                 listed.or_else(|| {
-                    pacman
+                    packages
                         .owners
                         .get(binary.as_deref()?.strip_prefix('/')?)
                         .copied()
@@ -365,7 +426,7 @@ impl Sources {
                 launcher.name.clone().map(|n| n.to_lowercase()),
                 launcher.identity(),
             );
-            let entry = self.entry(launcher, package.map(|i| &pacman.packages[i]), flatpaks);
+            let entry = self.entry(launcher, package.map(|i| &packages.all[i]), flatpaks);
             match same.get(&key) {
                 Some(&i) => {
                     if entries[i].app.package.is_none() && entry.app.package.is_some() {
@@ -378,7 +439,7 @@ impl Sources {
                 }
             }
         }
-        for (i, package) in pacman.packages.iter().enumerate() {
+        for (i, package) in packages.all.iter().enumerate() {
             if package.explicit && !package.bins.is_empty() && !packaged.contains(&i) {
                 entries.push(Entry::terminal(package));
             }
@@ -445,16 +506,12 @@ impl Sources {
             size_key = format!("flatpak:{id}");
             app.package = Some(id);
         } else if let Some(package) = package {
-            app.origin = if package.aur {
-                Origin::Aur
-            } else {
-                Origin::Repository
-            };
+            app.origin = package.origin;
             app.version.clone_from(&package.version);
             app.size = package.size;
             app.installed = package.installed;
             app.package = Some(package.name.clone());
-            size_key = format!("pkg:{}", package.name);
+            size_key = Entry::key(package);
             let stem = package
                 .name
                 .trim_end_matches("-bin")
@@ -478,9 +535,11 @@ impl Sources {
                     }
                 }
             }
-            // Snap links every program to its own launcher, whose size says nothing.
+            // The rest of a program in the system folders is elsewhere, so its size says nothing.
             if let Some(path) = binary
-                && !fs::canonicalize(&path).is_ok_and(|p| p.ends_with("snap"))
+                && !["/usr/", "/bin/", "/snap/", "/var/"]
+                    .iter()
+                    .any(|dir| path.starts_with(dir))
                 && let Ok(file) = fs::metadata(&path)
                 && file.is_file()
             {
@@ -524,8 +583,18 @@ struct Entry {
 }
 
 impl Entry {
+    /// The same program can come from the distribution and from Snap.
+    fn key(package: &packages::Package) -> String {
+        let from = if package.origin == Origin::Snap {
+            "snap"
+        } else {
+            "pkg"
+        };
+        format!("{from}:{}", package.name)
+    }
+
     fn terminal(package: &packages::Package) -> Self {
-        let id = format!("pkg:{}", package.name);
+        let id = Self::key(package);
         Self {
             size_key: id.clone(),
             starts: String::new(),
@@ -536,11 +605,7 @@ impl Entry {
                 about: [package.about.clone(), package.about.clone()],
                 keywords: String::new(),
                 kind: Kind::Terminal,
-                origin: if package.aur {
-                    Origin::Aur
-                } else {
-                    Origin::Repository
-                },
+                origin: package.origin,
                 icon: None,
                 package: Some(package.name.clone()),
                 version: package.version.clone(),

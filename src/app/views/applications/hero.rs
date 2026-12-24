@@ -194,16 +194,20 @@ impl Stage<'_> {
                 let count = folder.apps.len();
                 (
                     folder.kind.label().to_owned(),
-                    trf!(
-                        "{count} instalada{}  ·  {}  ·  {share:.0}% del total",
-                        "{count} installed{}  ·  {}  ·  {share:.0}% of the total",
-                        if count == 1 || settings::current().english {
-                            ""
-                        } else {
-                            "s"
-                        },
-                        bytes(folder.size)
-                    ),
+                    if folder.size == 0 {
+                        trf!("{count} en total", "{count} in total")
+                    } else {
+                        trf!(
+                            "{count} instalada{}  ·  {}  ·  {share:.0}% del total",
+                            "{count} installed{}  ·  {}  ·  {share:.0}% of the total",
+                            if count == 1 || settings::current().english {
+                                ""
+                            } else {
+                                "s"
+                            },
+                            bytes(folder.size)
+                        )
+                    },
                 )
             }
             _ if self.view.motion.place == Place::Results => {
@@ -218,7 +222,10 @@ impl Stage<'_> {
                 )
             }
             _ => (
-                bytes(library.size),
+                match library.size {
+                    0 => tr("Tamaño desconocido", "Unknown size").to_owned(),
+                    size => bytes(size),
+                },
                 format!(
                     "{windows} {}  ·  {programs} {}",
                     if windows == 1 {
@@ -263,7 +270,7 @@ impl Stage<'_> {
     /// One capsule per section. The one that opens pushes the others out.
     fn library_pours(&mut self, r: Rect) -> Vec<Pour> {
         let library = self.library;
-        let weights: Vec<_> = library.folders.iter().map(|f| f.size as f32).collect();
+        let weights = library.weights();
         let widths = layout::spans(&weights, r.width(), 27.);
         let surfaces = &self.view.motion.surfaces[..weights.len()];
         let front = (0..weights.len())
@@ -365,11 +372,10 @@ impl Stage<'_> {
             } else {
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand)
             };
-            resp.on_hover_text(format!(
-                "{}\n{}  ·  {share:.1}%",
-                pour.name,
-                bytes(pour.size)
-            ));
+            resp.on_hover_text(match pour.size {
+                0 => pour.name.clone(),
+                size => format!("{}\n{}  ·  {share:.1}%", pour.name, bytes(size)),
+            });
         }
         let r = pour.r.expand2(vec2(0., 3. * hover));
         let mut p = p.clone();

@@ -45,9 +45,12 @@ impl Fixture {
         Sources {
             launchers: vec![self.0.join("user"), self.0.join("system")],
             pacman: self.0.join("db"),
-            flatpak: Vec::new(),
+            dpkg: self.0.join("dpkg"),
+            apt: self.0.join("extended_states"),
+            snap: [self.0.join("snap"), self.0.join("images")],
             home: self.0.join("home"),
             desktops: "Hyprland".into(),
+            ..Sources::default()
         }
     }
 }
@@ -104,6 +107,8 @@ fn categories_pick_the_section_people_expect() {
         ("Utility;TextEditor;", Kind::Utilities),
         ("Utility;Settings;", Kind::System),
         ("Science;", Kind::Learning),
+        ("Qt;KDE;Documentation;", Kind::Utilities),
+        ("Qt;Player;", Kind::Media),
         ("X-Own;", Kind::Other),
     ]
     .into_iter()
@@ -191,6 +196,116 @@ fn packages_own_launchers_and_the_rest_are_terminal_programs() {
 }
 
 #[test]
+fn debian_packages_give_their_size_and_origin() {
+    let f = Fixture::new();
+    f.launcher("system/gimp.desktop", "Name=GIMP\nExec=gimp-3 %U");
+    f.write(
+        "dpkg/status",
+        "Package: gimp\nStatus: install ok installed\nPriority: optional\nInstalled-Size: 2\nVersion: 3:1.2-1\nDescription: Paint\n more\n\n\
+         Package: libx\nStatus: install ok installed\nArchitecture: amd64\nInstalled-Size: 1\n\n\
+         Package: gimp-data-extra\nSource: gimp (1.2)\nStatus: install ok installed\nInstalled-Size: 3\n\n\
+         Package: gimp-help\nStatus: install ok installed\nInstalled-Size: 50\n\n\
+         Package: tar\nStatus: install ok installed\nPriority: required\n\n\
+         Package: gone\nStatus: deinstall ok config-files\n\n\
+         Package: tmux\nStatus: install ok installed\nPriority: optional\nInstalled-Size: 1\nDescription: Multiplexer\n",
+    );
+    f.write(
+        "dpkg/info/gimp.list",
+        "/.\n/usr/bin\n/usr/bin/gimp-3\n/usr/share/applications/gimp.desktop\n",
+    );
+    for (name, path) in [
+        ("libx:amd64", "/usr/bin/x-helper"),
+        ("tar", "/bin/tar"),
+        ("gone", "/usr/bin/gone"),
+        ("tmux", "/usr/bin/tmux"),
+    ] {
+        f.write(&format!("dpkg/info/{name}.list"), path);
+    }
+    f.write("extended_states", "Package: libx\nAuto-Installed: 1\n\nPackage: gimp-data-extra\nAuto-Installed: 1\n\nPackage: gimp-help\nAuto-Installed: 1\n");
+    let library = f.sources().scan().library;
+    let mut ids: Vec<_> = library.apps.iter().map(|a| a.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["gimp.desktop", "pkg:tmux"]);
+    let gimp = app(&library, "gimp.desktop");
+    assert_eq!((gimp.origin, gimp.size), (Origin::Deb, 5 * 1024));
+    assert_eq!(gimp.version, "3:1.2-1");
+    assert!(gimp.installed > 0);
+    assert_eq!(app(&library, "pkg:tmux").about[0], "Multiplexer");
+}
+
+#[test]
+fn rpm_lists_are_split_into_packages() {
+    let f = Fixture::new();
+    let reasons = f.write(
+        "packages.toml",
+        "[packages]\n\"tmux.x86_64\" = {reason = \"User\"}\n\"glibc.x86_64\" = {reason = \"Dependency\"}\n",
+    );
+    let requested = packages::requested(Path::new(&reasons));
+    let list = "\ttmux\t3.5-1\t100\t7\ttmux.src.rpm\tA multiplexer\n/usr/bin/tmux\n/usr/share/applications/kde/t.desktop\n\
+                \tglibc\t2-1\t200\t8\tglibc.src.rpm\tLibrary\n/usr/bin/ldd\n\tempty\t1-1\t0\t9\t(none)\tNothing\n";
+    let mut found = packages::Packages::default();
+    found.parse_rpm(list.as_bytes(), &requested, &HashSet::from(["usr/bin/ldd"]));
+    let names: Vec<_> = found
+        .all
+        .iter()
+        .map(|p| (p.name.as_str(), p.explicit))
+        .collect();
+    assert_eq!(names, [("tmux", true), ("glibc", false), ("empty", false)]);
+    let tmux = &found.all[0];
+    assert_eq!((tmux.size, tmux.installed), (100, 7));
+    assert_eq!((tmux.bins.len(), &*tmux.launchers[0]), (1, "kde-t.desktop"));
+    assert_eq!(tmux.about, "A multiplexer");
+    assert_eq!(found.owners["usr/bin/ldd"], 1);
+}
+
+#[test]
+fn snaps_with_programs_are_listed_and_bases_are_not() {
+    let f = Fixture::new();
+    for (name, yaml) in [
+        (
+            "web",
+            "name: web\nversion: \"9.1\"\nsummary: Browser\napps:\n  web:\n    command: x\n",
+        ),
+        (
+            "cli",
+            "name: cli\nversion: 2\napps:\n  cli:\n    environment:\n      A: b\n  other:\n    command: y\nplugs:\n  z:\n",
+        ),
+        ("core", "name: core\ntype: base\napps:\n  no:\n"),
+        ("content", "name: content\nversion: 1\n"),
+        (
+            "service",
+            "name: service\napps:\n  run:\n    command: x\n    daemon: simple\n",
+        ),
+    ] {
+        f.write(&format!("snap/{name}/7/meta/snap.yaml"), yaml);
+        std::os::unix::fs::symlink("7", f.0.join(format!("snap/{name}/current"))).unwrap();
+        f.write(&format!("images/{name}_7.snap"), "12345");
+    }
+    f.launcher(
+        "system/web_web.desktop",
+        "Name=Web\nX-SnapInstanceName=web\nExec=/snap/bin/web %u",
+    );
+    let library = f.sources().scan().library;
+    assert_eq!(library.apps.len(), 2);
+    let web = app(&library, "web_web.desktop");
+    assert_eq!((web.origin, web.size), (Origin::Snap, 5));
+    assert_eq!(web.version, "9.1");
+    let cli = app(&library, "snap:cli");
+    assert_eq!(cli.programs, ["cli", "other"]);
+    assert_eq!(cli.kind, Kind::Terminal);
+}
+
+#[test]
+fn without_sizes_the_sections_weigh_what_they_hold() {
+    let f = Fixture::new();
+    f.launcher("system/a.desktop", "Name=A\nCategories=Game;\nExec=a");
+    f.launcher("system/b.desktop", "Name=B\nCategories=Game;\nExec=b");
+    f.launcher("system/c.desktop", "Name=C\nCategories=Network;\nExec=c");
+    let library = f.sources().scan().library;
+    assert_eq!((library.size, library.weights()), (0, vec![1., 2.]));
+}
+
+#[test]
 fn appimages_and_local_programs_take_their_data_from_the_file() {
     let f = Fixture::new();
     let image = f.write("home/Apps/Demo_1.AppImage", "12345");
@@ -199,13 +314,8 @@ fn appimages_and_local_programs_take_their_data_from_the_file() {
         &format!("Name=Demo App (1.2.3)\nExec=env A=1 \"{image}\" --x %U"),
     );
     f.launcher("user/java.desktop", "Name=Game\nExec=java -jar /x.jar");
-    let snap = f.write("bin/snap", "123456");
-    let link = f.0.join("bin/tool");
-    std::os::unix::fs::symlink(&snap, &link).unwrap();
-    f.launcher(
-        "system/tool.desktop",
-        &format!("Name=Tool\nExec={}", link.display()),
-    );
+    // What a system program needs is elsewhere, so the size of the file would mislead.
+    f.launcher("system/tool.desktop", "Name=Tool\nExec=/bin/ls");
     let scan = f.sources().scan();
     let demo = app(&scan.library, "demo.desktop");
     assert_eq!(demo.name, ["Demo App", "Demo App"]);
