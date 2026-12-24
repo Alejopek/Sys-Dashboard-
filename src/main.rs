@@ -17,8 +17,39 @@ fn return_freed_memory() {
     }
 }
 
+/// The preferred graphics card. A Vulkan driver that draws with the processor uses several times
+/// more of it than OpenGL, so without a real card this fails and OpenGL takes over.
+fn pick_card(
+    cards: &[wgpu::Adapter],
+    surface: Option<&wgpu::Surface<'_>>,
+    preference: wgpu::PowerPreference,
+) -> Result<wgpu::Adapter, String> {
+    cards
+        .iter()
+        .filter(|card| surface.is_none_or(|surface| card.is_surface_supported(surface)))
+        .filter_map(|card| Some((rank(card.get_info().device_type, preference)?, card)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, card)| card.clone())
+        .ok_or_else(|| "no graphics card with Vulkan".into())
+}
+
+/// Lower is better. `None` is never used.
+fn rank(kind: wgpu::DeviceType, preference: wgpu::PowerPreference) -> Option<u8> {
+    use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+    let fast = preference == wgpu::PowerPreference::HighPerformance;
+    match kind {
+        IntegratedGpu => Some(u8::from(fast)),
+        DiscreteGpu => Some(u8::from(!fast)),
+        VirtualGpu => Some(2),
+        Other => Some(3),
+        Cpu => None,
+    }
+}
+
 fn main() -> eframe::Result {
     return_freed_memory();
+    // An AppImage starts it through a link, and process lists would show the name of the link.
+    let _ = std::fs::write("/proc/self/comm", env!("CARGO_PKG_NAME"));
     if std::env::args().any(|arg| arg == app::tray::RESIDENT_FLAG) {
         app::tray::run_resident();
         return Ok(());
@@ -40,8 +71,12 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        setup.power_preference =
+        let preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        setup.power_preference = preference;
+        setup.native_adapter_selector = Some(std::sync::Arc::new(move |cards, surface| {
+            pick_card(cards, surface, preference)
+        }));
     }
     options.wgpu_options.surface = eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY;
     let use_gl = std::env::var_os("SYSDASH_OPENGL").is_some();
@@ -76,4 +111,21 @@ fn main() -> eframe::Result {
         eprintln!("SysDash tray: {error}");
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rank;
+    use wgpu::{DeviceType, PowerPreference};
+
+    #[test]
+    fn software_vulkan_is_never_used() {
+        for preference in [PowerPreference::LowPower, PowerPreference::HighPerformance] {
+            assert_eq!(rank(DeviceType::Cpu, preference), None);
+        }
+        let low = |kind| rank(kind, PowerPreference::LowPower);
+        let high = |kind| rank(kind, PowerPreference::HighPerformance);
+        assert!(low(DeviceType::IntegratedGpu) < low(DeviceType::DiscreteGpu));
+        assert!(high(DeviceType::DiscreteGpu) < high(DeviceType::IntegratedGpu));
+    }
 }
