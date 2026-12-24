@@ -403,6 +403,15 @@ impl App {
             .into_iter()
             .filter(|(page, ..)| *page != Page::Gpu || gpu);
         let count = pages.clone().count();
+        // One size for every name, small enough for the longest one to fit its tile.
+        let width = slot(top, 0, count).width() - 8.;
+        let size = pages.clone().fold(14_f32, |size, (.., name)| {
+            let font = FontId::proportional(14.);
+            let text = ui
+                .painter()
+                .layout_no_wrap(name.to_owned(), font, secondary());
+            size.min(14. * width / text.size().x)
+        });
         for (i, (page, icon, name)) in pages.enumerate() {
             let a = slot(top.with_min_y(top.top() + 40.), i, count);
             let c = [tertiary(), teal(), purple(), blue(), amber()][i % 5];
@@ -423,7 +432,7 @@ impl App {
                 ui.painter(),
                 a.center() + vec2(0., 21.),
                 name,
-                14.,
+                size,
                 secondary(),
             );
         }

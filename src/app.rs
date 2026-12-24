@@ -8,6 +8,7 @@ fn tr(es: &'static str, en: &'static str) -> &'static str {
 }
 
 mod activity;
+mod apps;
 mod catalog;
 mod charts;
 mod clock;
@@ -76,6 +77,7 @@ pub(super) enum Page {
     Processes,
     Gpu,
     System,
+    Apps,
 }
 impl Page {
     /// Stable number for SQLite and the command line, independent of the sidebar order.
@@ -91,6 +93,7 @@ impl Page {
             Self::Processes,
             Self::Gpu,
             Self::System,
+            Self::Apps,
         ]
         .get(id)
         .copied()
@@ -205,6 +208,8 @@ pub(super) struct App {
     process_motion: Option<Instant>,
     process_category: process_tree::Category,
     process_icons: process_icons::ProcessIcons,
+    apps: apps::Shelf,
+    apps_view: views::AppsView,
     followed_process: Option<(u32, u64)>,
     process_rows: Vec<ProcessRow>,
     process_sort: ProcessSort,
@@ -361,6 +366,8 @@ impl App {
             process_motion: None,
             process_category: Default::default(),
             process_icons: Default::default(),
+            apps: Default::default(),
+            apps_view: Default::default(),
             followed_process: None,
             process_rows: vec![],
             process_sort: ProcessSort::Cpu,

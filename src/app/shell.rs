@@ -23,11 +23,12 @@ impl App {
                     Page::Processes => self.processes_page(ui),
                     Page::Gpu => self.gpu_page(ui),
                     Page::System => self.system_page(ui),
+                    Page::Apps => self.apps_page(ui),
                     Page::General => self.overview_page(ui),
                 });
         };
-        if page == Page::Processes {
-            // Only scroll the rows, keeping search and the followed process in view.
+        if matches!(page, Page::Processes | Page::Apps) {
+            // These pages scroll their own content, keeping the search in view.
             render(ui);
         } else {
             egui::ScrollArea::vertical()

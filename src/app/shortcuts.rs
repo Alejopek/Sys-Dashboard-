@@ -15,7 +15,7 @@ pub enum Action {
     Open(Page),
 }
 
-pub const COUNT: usize = 15;
+pub const COUNT: usize = 16;
 /// The name is the SQLite key, so it must not change.
 pub const ACTIONS: [(Action, &str); COUNT] = [
     (Action::Settings, "settings"),
@@ -33,6 +33,7 @@ pub const ACTIONS: [(Action, &str); COUNT] = [
     (Action::Open(Page::Network), "network"),
     (Action::Open(Page::System), "system"),
     (Action::Open(Page::Processes), "processes"),
+    (Action::Open(Page::Apps), "apps"),
 ];
 
 /// Positions in `ACTIONS`.
@@ -61,6 +62,7 @@ impl Default for Shortcuts {
                 Key::Num5,
                 Key::Num6,
                 Key::Num7,
+                Key::Num8,
             ]
             .map(|key| Some(KeyboardShortcut::new(Modifiers::CTRL, key))),
         )
@@ -324,6 +326,10 @@ impl App {
             Action::Sidebar => {
                 self.sidebar_collapsed = Some(!self.sidebar_collapsed.unwrap_or(false));
             }
+            Action::Search if self.page == Page::Apps => {
+                self.process_drawer_open = false;
+                self.apps_view.focus = true;
+            }
             Action::Search => {
                 self.process_drawer_open = false;
                 self.page = Page::Processes;
@@ -434,8 +440,10 @@ mod tests {
         let mut keys = Shortcuts::default();
         keys.arrange(false);
         assert_eq!(keys.0[GPU + 1], number(Key::Num3));
-        assert_eq!(keys.0[COUNT - 1], number(Key::Num6));
-        assert_eq!(keys.0[GPU], number(Key::Num7));
+        assert_eq!(ACTIONS[COUNT - 2].0, Action::Open(Page::Processes));
+        assert_eq!(keys.0[COUNT - 2], number(Key::Num6));
+        assert_eq!(keys.0[COUNT - 1], number(Key::Num7));
+        assert_eq!(keys.0[GPU], number(Key::Num8));
         keys.arrange(true);
         assert_eq!(keys, Shortcuts::default());
 
@@ -479,7 +487,9 @@ mod tests {
         assert_eq!(app.page, Page::Network);
         run(&mut app, Key::Num1, ctrl);
         run(&mut app, Key::PageUp, ctrl);
-        assert_eq!(app.page, Page::Processes);
+        assert_eq!(app.page, Page::Apps);
+        run(&mut app, Key::F, ctrl);
+        assert!(app.page == Page::Apps && app.apps_view.focus && !app.search_requested);
         run(&mut app, Key::Num1, ctrl);
         run(&mut app, Key::F, ctrl);
         assert!(app.page == Page::Processes && app.search_requested);
@@ -487,8 +497,10 @@ mod tests {
         app.gpus.cards.clear();
         run(&mut app, Key::Num3, ctrl);
         assert_eq!(app.page, Page::Memory);
-        run(&mut app, Key::Num7, ctrl);
+        run(&mut app, Key::Num8, ctrl);
         assert_eq!(app.page, Page::Memory);
+        run(&mut app, Key::Num7, ctrl);
+        assert_eq!(app.page, Page::Apps);
         run(&mut app, Key::Num6, ctrl);
         assert_eq!(app.page, Page::Processes);
         run(&mut app, Key::Comma, ctrl);

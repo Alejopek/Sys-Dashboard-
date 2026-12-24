@@ -98,6 +98,35 @@ pub(super) fn cookie(
     line: Color32,
 ) {
     let points = cookie_points(center, radius, lobes, 0.07, turn);
+    paint_cookie(p, center, points, [fill, line]);
+}
+
+/// A cookie on its way from one number of lobes to another.
+pub(super) fn morph(
+    p: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    lobes: [usize; 2],
+    t: f32,
+    turn: f32,
+    colors: [Color32; 2],
+) {
+    let points = (0..120)
+        .map(|i| {
+            let angle = TAU * i as f32 / 120.;
+            let [from, to] = lobes.map(|n| (n as f32 * angle).cos());
+            let r = radius * (0.93 + 0.07 * (from + (to - from) * t));
+            center + Vec2::angled(angle + turn) * r
+        })
+        .collect();
+    paint_cookie(p, center, points, colors);
+}
+
+fn paint_cookie(p: &egui::Painter, center: Pos2, points: Vec<Pos2>, [fill, line]: [Color32; 2]) {
+    // While it still has no size its outline has no direction, only NaN.
+    if points.iter().all(|point| *point == center) {
+        return;
+    }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(center, fill);
     let n = points.len() as u32;
@@ -165,7 +194,7 @@ pub(super) fn liquid_fill(
     let level = level.clamp(0., 1.);
     // The wave flattens near both ends so 0 % and 100 % read exactly.
     let wave = (across * 0.07).min(5.) * (level * (1. - level) * 4.).sqrt();
-    let steps = ((across / 2.) as usize).clamp(8, 48);
+    let steps = ((across / 2.) as usize).clamp(8, 160);
     let mut mesh = egui::Mesh::default();
     for i in 0..=steps {
         let side = across * i as f32 / steps as f32;
@@ -269,7 +298,14 @@ pub(super) fn chip(p: &egui::Painter, at: Pos2, icon: Icon, text: &str, color: C
 }
 
 /// Single-line text that ends in an ellipsis instead of leaving its tile.
-pub(super) fn fit(p: &egui::Painter, at: Pos2, text: &str, size: f32, color: Color32, width: f32) {
+pub(super) fn fit(
+    p: &egui::Painter,
+    at: Pos2,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(
         text.to_owned(),
         egui::FontId::proportional(size),
@@ -277,7 +313,12 @@ pub(super) fn fit(p: &egui::Painter, at: Pos2, text: &str, size: f32, color: Col
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.));
     let galley = p.layout_job(job);
-    p.galley(at - Vec2::new(0., galley.size().y / 2.), galley, color);
+    p.galley(
+        at - Vec2::new(0., galley.size().y / 2.),
+        galley.clone(),
+        color,
+    );
+    galley
 }
 
 /// Chevrons that point where the energy goes. They travel only during a transition.

@@ -98,12 +98,17 @@ fn view_switch(ui: &mut egui::Ui, prefs: &mut settings::Preferences) {
     }
 }
 
-fn search_box(ui: &mut egui::Ui, query: &mut String, private: bool, focus_now: bool) -> bool {
-    let id = ui.scope_id().with(egui::IdSalt::new("process-search"));
-    let (slot, _) = ui.allocate_exact_size(
-        Vec2::new((ui.available_width() - 278.).max(110.), 36.),
-        egui::Sense::hover(),
-    );
+/// `hint` receives the width of the field. `rise` is how much the box grows upwards with the focus.
+pub(super) fn search_box(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    width: f32,
+    rise: f32,
+    hint: impl Fn(f32) -> &'static str,
+    focus_now: bool,
+) -> bool {
+    let id = ui.scope_id().with(egui::IdSalt::new("search"));
+    let (slot, _) = ui.allocate_exact_size(Vec2::new(width, 36.), egui::Sense::hover());
     if focus_now {
         ui.memory_mut(|m| m.request_focus(id));
     }
@@ -115,7 +120,7 @@ fn search_box(ui: &mut egui::Ui, query: &mut String, private: bool, focus_now: b
             .animate_bool_with_time(id.with(egui::IdSalt::new("focus")), focus, 0.24)
     };
     let t = t * t * (3. - 2. * t);
-    let r = slot.with_min_y(slot.top() - 13. * t);
+    let r = slot.with_min_y(slot.top() - rise * t);
     if !ui.is_sizing_pass() && ui.is_rect_visible(r) {
         let p = ui.painter();
         if t > 0. {
@@ -138,27 +143,17 @@ fn search_box(ui: &mut egui::Ui, query: &mut String, private: bool, focus_now: b
         p.line_segment([c + Vec2::splat(3.7), c + Vec2::splat(8.)], stroke);
     }
     let field = r.with_min_x(r.left() + 32.).with_max_x(r.right() - 32.);
-    let hint = if field.width() < 280. {
-        tr("Buscar procesos", "Search processes")
-    } else if private {
-        tr("PID, programa o usuario", "PID, app or user")
-    } else {
-        tr(
-            "PID, programa, comando o usuario",
-            "PID, app, command or user",
-        )
-    };
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(field)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let search = child.add_sized(
-        field.size(),
+        field.size().max(Vec2::ZERO),
         egui::TextEdit::singleline(query)
             .id(id)
             .frame(egui::Frame::NONE)
-            .hint_text(hint)
+            .hint_text(hint(field.width()))
             .align(egui::Align2::LEFT_CENTER),
     );
     if !query.is_empty() {
@@ -210,10 +205,24 @@ impl App {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
+            let private = self.prefs.private;
             changed = search_box(
                 ui,
                 &mut self.process_filter,
-                self.prefs.private,
+                (ui.available_width() - 278.).max(110.),
+                13.,
+                |width| {
+                    if width < 280. {
+                        tr("Buscar procesos", "Search processes")
+                    } else if private {
+                        tr("PID, programa o usuario", "PID, app or user")
+                    } else {
+                        tr(
+                            "PID, programa, comando o usuario",
+                            "PID, app, command or user",
+                        )
+                    }
+                },
                 std::mem::take(&mut self.search_requested),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

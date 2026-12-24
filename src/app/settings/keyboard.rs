@@ -36,11 +36,7 @@ fn describe(action: Action) -> (&'static str, Result<Icon, Glyph>, Color32) {
             tertiary(),
         ),
         Action::Pause => entry(tr("Pausar monitor", "Pause monitor"), Icon::Pause, amber()),
-        Action::Search => entry(
-            tr("Buscar procesos", "Search processes"),
-            Icon::Processes,
-            blue(),
-        ),
+        Action::Search => entry(tr("Buscar", "Search"), Icon::Processes, blue()),
         Action::Theme => (
             tr("Claro u oscuro", "Light or dark"),
             Err(Glyph::Contrast),
@@ -146,12 +142,21 @@ impl App {
             .filter(|&i| gpu || ACTIONS[i].0 != Action::Open(Page::Gpu))
             .map(Some)
             .chain([None]);
+        let cells = rows.clone().count();
+        // Two even columns. An odd cell, always the restore button, gets a line of its own.
+        let column = cells / 2;
+        let step = ((body.height() - 100.) / cells.div_ceil(2) as f32).min(55.);
         for (i, action) in rows.enumerate() {
+            let (line, x) = if i < column * 2 {
+                (i % column, i / column)
+            } else {
+                (column, 0)
+            };
             let row = Rect::from_min_size(
-                body.min + vec2(0., 88. + (i % 8) as f32 * 55.),
-                vec2(body.width(), 48.),
+                body.min + vec2(0., 88. + line as f32 * step),
+                vec2(body.width(), step - 7.),
             );
-            let r = slot(row, i / 8, 2);
+            let r = if i < column * 2 { slot(row, x, 2) } else { row };
             match action {
                 Some(action) => self.shortcut_row(ui, r, action, now),
                 None => self.restore_shortcuts(ui, r),
@@ -349,4 +354,14 @@ fn keycaps(
         x -= width + 5.;
     }
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_is_not_named_after_one_page() {
+        assert_eq!(describe(Action::Search).0, "Search");
+    }
 }

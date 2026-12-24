@@ -142,7 +142,7 @@ fn links(
             .animate_bool_with_time(egui::Id::unique("gpu-row"), gpu, 0.28)
     };
     // The header and the lower controls need about 300 points.
-    let height = ((ui.ctx().content_rect().height() - 300.) / (6. + shown) - 3.).clamp(32., 50.);
+    let height = ((ui.ctx().content_rect().height() - 300.) / (7. + shown) - 3.).clamp(32., 50.);
     let pages = settings::pages()
         .into_iter()
         .filter(|(page, ..)| *page != Page::Gpu || shown > 0.);
@@ -311,18 +311,19 @@ mod tests {
             Page::Network,
             Page::System,
             Page::Processes,
+            Page::Apps,
         ];
         for open in [0., 1.] {
             let ctx = egui::Context::default();
             let mut page = Page::General;
             let mut indicator = Indicator::default();
-            for i in [6, 0, 5, 1, 2, 4, 0, 6, 3, 5, 0]
+            for i in [6, 0, 7, 1, 2, 4, 7, 6, 3, 5, 0]
                 .into_iter()
                 .cycle()
                 .take(110)
             {
                 let pos =
-                    egui::Pos2::new(27., 25. + 53. * i as f32 + if i == 6 { 10. } else { 0. });
+                    egui::Pos2::new(27., 25. + 53. * i as f32 + if i >= 6 { 10. } else { 0. });
                 for pressed in [None, Some(true), Some(false)] {
                     let mut events = vec![egui::Event::PointerMoved(pos)];
                     if let Some(pressed) = pressed {

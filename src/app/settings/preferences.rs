@@ -310,6 +310,26 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_without_an_apps_row_respects_stored_choices() {
+        let apps = shortcuts::COUNT - 1;
+        assert_eq!(shortcuts::ACTIONS[apps].1, "apps");
+        let ctrl = |text| shortcuts::decode(text).unwrap();
+        let mut db = crate::app::database::open();
+        Preferences::default().save(&mut db, true).unwrap();
+        db.execute("DELETE FROM shortcuts WHERE action='apps'", [])
+            .unwrap();
+        assert_eq!(Preferences::load(&db).shortcuts.0[apps], ctrl("ctrl+8"));
+        // Ctrl+8 already given to another action stays there.
+        db.execute(
+            "UPDATE shortcuts SET keys='ctrl+8' WHERE action='pause'",
+            [],
+        )
+        .unwrap();
+        let keys = Preferences::load(&db).shortcuts.0;
+        assert_eq!((keys[1], keys[apps]), (ctrl("ctrl+8"), None));
+    }
+
+    #[test]
     fn palette_migrates_legacy_choice_until_first_save() {
         let mut db = crate::app::database::open();
         db.execute_batch("INSERT INTO settings VALUES('builtin', 1)")

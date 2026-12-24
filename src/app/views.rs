@@ -1,4 +1,5 @@
 //! Hardware pages share a card layout and a responsive grid of interactive tiles.
+mod applications;
 mod composition;
 mod cpu;
 mod gpu;
@@ -6,6 +7,7 @@ mod memory;
 mod network;
 mod system;
 
+pub(super) use applications::AppsView;
 pub(super) use system::MachineInfo;
 
 use crate::app::{Icon, Summary, with_alpha};

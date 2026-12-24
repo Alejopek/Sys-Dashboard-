@@ -33,7 +33,7 @@ impl Group {
 
 // Shared runtimes are not application identifiers. In particular, distinct
 // Electron apps can use the exact same system Electron executable.
-fn shared_runtime(name: &str) -> bool {
+pub(super) fn shared_runtime(name: &str) -> bool {
     matches!(
         name,
         "sh" | "bash"

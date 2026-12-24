@@ -23,7 +23,7 @@ use controls::{button, control, gear, label, outline, slot};
 use eframe::egui::{Ui, vec2};
 use gallery::Sheet;
 
-pub fn pages() -> [(Page, Icon, &'static str); 7] {
+pub fn pages() -> [(Page, Icon, &'static str); 8] {
     [
         (Page::General, Icon::Dashboard, tr("General", "Overview")),
         (Page::Cpu, Icon::Cpu, "CPU"),
@@ -36,6 +36,7 @@ pub fn pages() -> [(Page, Icon, &'static str); 7] {
             Icon::Processes,
             tr("Procesos", "Processes"),
         ),
+        (Page::Apps, Icon::Apps, tr("Aplicaciones", "Applications")),
     ]
 }
 
@@ -646,7 +647,7 @@ mod tests {
             assert!(app.prefs.gpu);
         }
         click(&mut app, 549., 137.);
-        click(&mut app, 665., 245.);
+        click(&mut app, 594., 245.);
         assert_eq!(app.panel.section, 4);
         assert_eq!(app.prefs.start, 4);
         click(&mut app, 310., 455.);

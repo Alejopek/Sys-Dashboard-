@@ -31,6 +31,19 @@ pub(super) enum Icon {
     Layers,
     Heart,
     Info,
+    Apps,
+    Search,
+    Code,
+    Document,
+    Music,
+    Picture,
+    Gamepad,
+    Graduation,
+    Gear,
+    Toolbox,
+    Hammer,
+    More,
+    Globe,
 }
 
 pub(super) fn icon(ui: &mut egui::Ui, kind: Icon, color: Color32, size: f32) {
@@ -50,7 +63,134 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
     let r = rect.right() - size * 0.16;
     let t = rect.top() + size * 0.16;
     let b = rect.bottom() - size * 0.16;
+    let v = |x: f32, y: f32| c + Vec2::new(x, y) * size;
     match kind {
+        Icon::Search => {
+            p.circle_stroke(v(-0.06, -0.06), size * 0.25, stroke);
+            p.line_segment([v(0.13, 0.13), v(0.35, 0.35)], stroke);
+        }
+        Icon::Code => {
+            for side in [-1., 1.] {
+                p.add(egui::Shape::line(
+                    vec![
+                        v(0.18 * side, -0.22),
+                        v(0.4 * side, 0.),
+                        v(0.18 * side, 0.22),
+                    ],
+                    stroke,
+                ));
+            }
+            p.line_segment([v(0.07, -0.29), v(-0.07, 0.29)], stroke);
+        }
+        Icon::Document => {
+            p.add(egui::Shape::closed_line(
+                vec![
+                    v(-0.26, -0.36),
+                    v(0.08, -0.36),
+                    v(0.26, -0.18),
+                    v(0.26, 0.36),
+                    v(-0.26, 0.36),
+                ],
+                stroke,
+            ));
+            for y in [0., 0.17] {
+                p.line_segment([v(-0.11, y), v(0.11, y)], stroke);
+            }
+        }
+        Icon::Music => {
+            p.add(egui::Shape::line(
+                vec![v(-0.12, 0.24), v(-0.12, -0.26), v(0.3, -0.35), v(0.3, 0.16)],
+                stroke,
+            ));
+            p.circle_filled(v(-0.22, 0.24), size * 0.12, color);
+            p.circle_filled(v(0.2, 0.16), size * 0.12, color);
+        }
+        Icon::Picture => {
+            p.rect_stroke(
+                Rect::from_center_size(c, Vec2::new(0.76, 0.62) * size),
+                size * 0.11,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.circle_filled(v(-0.16, -0.1), size * 0.065, color);
+            p.add(egui::Shape::line(
+                vec![
+                    v(-0.3, 0.2),
+                    v(-0.1, 0.03),
+                    v(0.02, 0.13),
+                    v(0.15, -0.03),
+                    v(0.3, 0.14),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Gamepad => {
+            p.rect_stroke(
+                Rect::from_center_size(c, Vec2::new(0.86, 0.54) * size),
+                size * 0.25,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([v(-0.28, 0.), v(-0.08, 0.)], stroke);
+            p.line_segment([v(-0.18, -0.1), v(-0.18, 0.1)], stroke);
+            p.circle_filled(v(0.12, 0.06), size * 0.055, color);
+            p.circle_filled(v(0.25, -0.06), size * 0.055, color);
+        }
+        Icon::Graduation => {
+            p.add(egui::Shape::closed_line(
+                vec![v(0., -0.29), v(0.42, -0.09), v(0., 0.11), v(-0.42, -0.09)],
+                stroke,
+            ));
+            p.add(egui::Shape::line(
+                vec![
+                    v(-0.24, 0.02),
+                    v(-0.24, 0.2),
+                    v(0., 0.31),
+                    v(0.24, 0.2),
+                    v(0.24, 0.02),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Gear => {
+            p.circle_stroke(c, size * 0.24, stroke);
+            for i in 0..8 {
+                let dir = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * size;
+                p.line_segment([c + dir * 0.27, c + dir * 0.4], stroke);
+            }
+            p.circle_filled(c, size * 0.07, color);
+        }
+        Icon::Toolbox => {
+            p.rect_stroke(
+                Rect::from_min_max(v(-0.38, -0.14), v(0.38, 0.32)),
+                size * 0.09,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.add(egui::Shape::line(
+                vec![
+                    v(-0.15, -0.14),
+                    v(-0.15, -0.31),
+                    v(0.15, -0.31),
+                    v(0.15, -0.14),
+                ],
+                stroke,
+            ));
+            p.line_segment([v(-0.36, 0.06), v(0.36, 0.06)], stroke);
+            p.line_segment([v(0., -0.02), v(0., 0.14)], stroke);
+        }
+        Icon::Hammer => {
+            p.line_segment([v(-0.32, 0.34), v(0.06, -0.06)], stroke);
+            p.line_segment(
+                [v(-0.12, -0.26), v(0.26, 0.1)],
+                Stroke::new(size * 0.22, color),
+            );
+        }
+        Icon::More => {
+            for x in [-0.27, 0., 0.27] {
+                p.circle_filled(v(x, 0.), size * 0.085, color);
+            }
+        }
         Icon::System => {
             let screen = Rect::from_min_max(
                 Pos2::new(l + size * 0.06, t + size * 0.08),
@@ -81,8 +221,14 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
                 stroke,
             );
         }
+        Icon::Apps => {
+            // The nine dots of an app drawer, unlike the four tiles of the overview.
+            for i in 0..9 {
+                let cell = Vec2::new((i % 3) as f32 - 1., (i / 3) as f32 - 1.);
+                p.circle_filled(c + cell * size * 0.27, size * 0.085, color);
+            }
+        }
         Icon::Terminal => {
-            let v = |x, y| c + Vec2::new(x, y) * size;
             p.add(egui::Shape::line(
                 vec![v(-0.3, -0.24), v(-0.06, 0.), v(-0.3, 0.24)],
                 stroke,
@@ -90,7 +236,6 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
             p.line_segment([v(0.04, 0.26), v(0.32, 0.26)], stroke);
         }
         Icon::Package => {
-            let v = |x, y| c + Vec2::new(x, y) * size;
             p.add(egui::Shape::closed_line(
                 vec![
                     v(0., -0.36),
@@ -109,7 +254,6 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
             p.line_segment([v(0., 0.), v(0., 0.36)], stroke);
         }
         Icon::Bolt => {
-            let v = |x, y| c + Vec2::new(x, y) * size;
             // Two triangles, since the bolt is concave.
             for points in [
                 [v(0.1, -0.4), v(-0.26, 0.07), v(0.06, 0.07)],
@@ -184,7 +328,6 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
             p.line_segment([c, c + Vec2::new(size * 0.17, size * 0.08)], stroke);
         }
         Icon::Sound => {
-            let v = |x, y| c + Vec2::new(x, y) * size;
             p.add(egui::Shape::convex_polygon(
                 vec![
                     v(-0.38, -0.13),
@@ -248,7 +391,6 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
             ));
         }
         Icon::Shield => {
-            let v = |x, y| c + Vec2::new(x, y) * size;
             p.add(egui::Shape::closed_line(
                 vec![
                     v(0., -0.38),
@@ -344,6 +486,20 @@ pub(super) fn paint_icon_on(p: &egui::Painter, kind: Icon, color: Color32, rect:
             p.circle_stroke(c, size * 0.34, stroke);
             p.line_segment([Pos2::new(l, c.y), Pos2::new(r, c.y)], stroke);
             p.line_segment([Pos2::new(c.x, t), Pos2::new(c.x, b)], stroke);
+        }
+        Icon::Globe => {
+            let radius = size * 0.4;
+            p.circle_stroke(c, radius, stroke);
+            p.add(egui::Shape::ellipse_stroke(
+                c,
+                Vec2::new(radius * 0.42, radius),
+                stroke,
+            ));
+            for side in [-1., 1.] {
+                let y = c.y + side * radius * 0.36;
+                let half = radius * 0.93;
+                p.line_segment([Pos2::new(c.x - half, y), Pos2::new(c.x + half, y)], stroke);
+            }
         }
         Icon::Processes => {
             p.rect_stroke(

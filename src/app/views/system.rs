@@ -221,7 +221,7 @@ impl App {
                     title,
                     value,
                     detail,
-                    page: None,
+                    page: matches!(icon, Icon::Package).then_some(Page::Apps),
                 });
             }
         };
