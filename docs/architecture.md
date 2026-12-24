@@ -258,6 +258,7 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 | `start` | `prefs.start` | `0` (`Overview`) | A stable `Page::id()`, not a sidebar position |
 | `tray` | `prefs.tray` | `1` | `0` off, `1` icon while the window is open, `2` stay after closing |
 | `gpu_integrated` | `prefs.gpu` | `false` | `0..=1`. Dedicated cards ignore it |
+| `gpu_parked` | `prefs.gpu_parked` | `false` | `0..=1`. Page numbers in `shortcuts` are arranged for a hidden GPU page |
 | `rate` | `prefs.rate` | `1` (`1000 ms`) | `0`=`3000 ms`, `1`=`1000 ms`, `2`=`500 ms` |
 | `ram_limit` | `prefs.ram_limit` | `0` (`Auto`) | `0..=50` |
 | `sound` | `app.sound` | `true` | `0..=1` |

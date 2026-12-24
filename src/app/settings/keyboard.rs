@@ -7,7 +7,7 @@ use super::{
     pages,
 };
 use crate::app::{
-    App, Cue, Icon, amber, blue, feedback,
+    App, Cue, Icon, Page, amber, blue, feedback,
     icons::paint_icon_on,
     muted, primary, purple, secondary, shapes,
     shortcuts::{
@@ -140,27 +140,34 @@ impl App {
             _ => muted(),
         };
         self.sheet_header(ui, body, tr("Atajos", "Shortcuts"), subtitle, color);
-        for i in 0..=COUNT {
+        // The keys of a hidden page would do nothing.
+        let gpu = self.gpu_visible();
+        let rows = (0..COUNT)
+            .filter(|&i| gpu || ACTIONS[i].0 != Action::Open(Page::Gpu))
+            .map(Some)
+            .chain([None]);
+        for (i, action) in rows.enumerate() {
             let row = Rect::from_min_size(
                 body.min + vec2(0., 88. + (i % 8) as f32 * 55.),
                 vec2(body.width(), 48.),
             );
             let r = slot(row, i / 8, 2);
-            if i == COUNT {
-                self.restore_shortcuts(ui, r);
-            } else {
-                self.shortcut_row(ui, r, i, now);
+            match action {
+                Some(action) => self.shortcut_row(ui, r, action, now),
+                None => self.restore_shortcuts(ui, r),
             }
         }
     }
 
     fn restore_shortcuts(&mut self, ui: &Ui, r: Rect) {
         let title = tr("Volver a los iniciales", "Restore defaults");
-        let changed = self.prefs.shortcuts != Shortcuts::default();
+        let mut initial = Shortcuts::default();
+        initial.arrange(self.gpu_visible());
+        let changed = self.prefs.shortcuts != initial;
         let c = if changed { amber() } else { muted() };
         let (resp, h) = control(ui, r, title, None, c);
         if resp.clicked() && changed {
-            self.prefs.shortcuts = Shortcuts::default();
+            self.prefs.shortcuts = initial;
             self.panel.recorder = Recorder::default();
         }
         let h = if changed { h } else { 0. };

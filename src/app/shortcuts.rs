@@ -35,6 +35,10 @@ pub const ACTIONS: [(Action, &str); COUNT] = [
     (Action::Open(Page::Processes), "processes"),
 ];
 
+/// Positions in `ACTIONS`.
+const PAGES: usize = 8;
+const GPU: usize = 10;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcuts(pub [Option<KeyboardShortcut>; COUNT]);
 
@@ -122,6 +126,34 @@ impl Shortcuts {
         }
         self.0[i] = Some(combo);
         owner
+    }
+
+    /// Close the gap in the page numbers when the GPU page hides, or open it again.
+    /// The hidden page keeps the last number, so no combination is lost or repeated.
+    pub fn arrange(&mut self, gpu: bool) {
+        let mut numbers = Self::default().0[PAGES..].to_vec();
+        // Numbers that the user gave to other actions stay where they are.
+        numbers.retain(|number| self.0[PAGES..].contains(number));
+        let at = |combo: &Option<KeyboardShortcut>| numbers.iter().position(|n| n == combo);
+        let Some(from) = at(&self.0[GPU]) else {
+            return;
+        };
+        let to = if gpu {
+            self.0[GPU..].iter().filter_map(at).min().unwrap_or(from)
+        } else {
+            numbers.len() - 1
+        };
+        let mut moved = numbers.clone();
+        if from < to {
+            moved[from..=to].rotate_right(1);
+        } else {
+            moved[to..=from].rotate_left(1);
+        }
+        for combo in &mut self.0[PAGES..] {
+            if let Some(i) = at(combo) {
+                *combo = moved[i];
+            }
+        }
     }
 
     /// ` · Ctrl + P`, or nothing when the action has no shortcut.
@@ -260,6 +292,11 @@ fn pressed(ctx: &egui::Context, combo: KeyboardShortcut) -> bool {
 
 impl App {
     pub(super) fn run_shortcuts(&mut self, ctx: &egui::Context) {
+        let hidden = !self.gpu_visible();
+        if self.prefs.gpu_parked != hidden {
+            self.prefs.gpu_parked = hidden;
+            self.prefs.shortcuts.arrange(!hidden);
+        }
         if self.record_shortcut(ctx) {
             return;
         }
@@ -390,11 +427,37 @@ mod tests {
     }
 
     #[test]
+    fn page_numbers_close_the_gap_of_a_hidden_gpu() {
+        let number = |key| Some(KeyboardShortcut::new(Modifiers::CTRL, key));
+        assert_eq!(ACTIONS[PAGES].0, Action::Open(Page::General));
+        assert_eq!(ACTIONS[GPU].0, Action::Open(Page::Gpu));
+        let mut keys = Shortcuts::default();
+        keys.arrange(false);
+        assert_eq!(keys.0[GPU + 1], number(Key::Num3));
+        assert_eq!(keys.0[COUNT - 1], number(Key::Num6));
+        assert_eq!(keys.0[GPU], number(Key::Num7));
+        keys.arrange(true);
+        assert_eq!(keys, Shortcuts::default());
+
+        // Custom choices survive: Pause owns Ctrl+5 and Network has its own keys.
+        let custom = decode("alt+N").unwrap();
+        keys.0[1] = number(Key::Num5);
+        keys.0[GPU + 2] = custom;
+        let before = keys;
+        keys.arrange(false);
+        assert_eq!((keys.0[1], keys.0[GPU + 2]), (number(Key::Num5), custom));
+        assert_eq!(keys.0[GPU + 3], number(Key::Num4));
+        keys.arrange(true);
+        assert_eq!(keys, before);
+    }
+
+    #[test]
     fn dispatch_is_exact_and_respects_the_panel() {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
         app.sound = false;
         app.prefs.reduce = true;
+        app.prefs.gpu = true;
         let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
         let run = |app: &mut App, key, modifiers| {
             // Without the release, the next press would count as a repetition.
@@ -420,10 +483,14 @@ mod tests {
         run(&mut app, Key::Num1, ctrl);
         run(&mut app, Key::F, ctrl);
         assert!(app.page == Page::Processes && app.search_requested);
-        if !app.gpu_visible() {
-            run(&mut app, Key::Num3, ctrl);
-            assert_eq!(app.page, Page::Processes);
-        }
+        app.prefs.gpu = false;
+        app.gpus.cards.clear();
+        run(&mut app, Key::Num3, ctrl);
+        assert_eq!(app.page, Page::Memory);
+        run(&mut app, Key::Num7, ctrl);
+        assert_eq!(app.page, Page::Memory);
+        run(&mut app, Key::Num6, ctrl);
+        assert_eq!(app.page, Page::Processes);
         run(&mut app, Key::Comma, ctrl);
         assert!(app.panel.visible());
         run(&mut app, Key::Num1, ctrl);

@@ -41,6 +41,8 @@ pub struct Preferences {
     pub tray: usize,
     /// Show integrated graphics. Dedicated cards are always visible.
     pub gpu: bool,
+    /// `shortcuts` is arranged for a hidden GPU page.
+    pub gpu_parked: bool,
     pub(super) rate: usize,
     pub auto_pause: bool,
     pub reduce: bool,
@@ -77,6 +79,7 @@ impl Default for Preferences {
             start: 0,
             tray: 1,
             gpu: false,
+            gpu_parked: false,
             rate: 1,
             auto_pause: false,
             reduce: false,
@@ -107,7 +110,7 @@ impl Preferences {
             self.material_wallpaper
         }) as u32
     }
-    fn flags(&mut self) -> [(&'static str, &mut bool); 17] {
+    fn flags(&mut self) -> [(&'static str, &mut bool); 18] {
         [
             ("english", &mut self.english),
             ("opaque", &mut self.opaque),
@@ -124,6 +127,7 @@ impl Preferences {
             ("bits", &mut self.bits),
             ("fahrenheit", &mut self.fahrenheit),
             ("gpu_integrated", &mut self.gpu),
+            ("gpu_parked", &mut self.gpu_parked),
             ("material_custom", &mut self.material_custom),
             ("check_updates", &mut self.check_updates),
         ]

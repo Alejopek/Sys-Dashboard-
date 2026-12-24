@@ -50,7 +50,7 @@ Open **Sys Dashboard** from your application launcher.
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl + 1` to `7` | Change page |
+| `Ctrl + 1` to `7` | Change page (up to `6` while the GPU page is hidden) |
 | `Ctrl + F` | Search processes |
 | `Ctrl + P` | Pause sampling |
 | `Ctrl + ,` | Open settings |
