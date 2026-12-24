@@ -74,6 +74,13 @@ fn main() -> eframe::Result {
         let preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
         setup.power_preference = preference;
+        // By default wgpu reserves blocks for games, near 240 MB here. Integrated graphics take
+        // them from the memory of the system.
+        let device = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |card| wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..device(card)
+        });
         setup.native_adapter_selector = Some(std::sync::Arc::new(move |cards, surface| {
             pick_card(cards, surface, preference)
         }));
@@ -112,6 +119,11 @@ fn main() -> eframe::Result {
     }
     result
 }
+
+// Cargo does not run the tests of a patched dependency.
+#[cfg(test)]
+#[path = "../vendor/eframe/src/native/unchanged.rs"]
+mod unchanged;
 
 #[cfg(test)]
 mod tests {

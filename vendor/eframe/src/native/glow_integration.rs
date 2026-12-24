@@ -78,6 +78,9 @@ struct GlowWinitRunning<'app> {
 
     /// Any not yet applied deltas for this app.
     pending_deltas: TexturesDelta,
+
+    /// SysDash patch.
+    on_screen: super::unchanged::OnScreen,
 }
 
 impl Drop for GlowWinitRunning<'_> {
@@ -461,6 +464,7 @@ impl<'app> GlowWinitApp<'app> {
             glutin,
             painter,
             pending_deltas: Default::default(),
+            on_screen: Default::default(),
         }))
     }
 }
@@ -706,6 +710,7 @@ impl GlowWinitRunning<'_> {
         };
 
         if !show_ui {
+            self.on_screen = Default::default();
             // Nothing will be shown, so we run no egui pass at all.
             // That way all ui state is left untouched, and is still there
             // when this viewport becomes visible again.
@@ -809,6 +814,7 @@ impl GlowWinitRunning<'_> {
         // The update function, which could call immediate viewports,
         // so make sure we don't hold any locks here required by the immediate viewports rendeer.
 
+        self.on_screen.begin(&raw_input.events);
         let full_output =
             self.integration
                 .update(self.app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
@@ -821,6 +827,7 @@ impl GlowWinitRunning<'_> {
             glutin,
             painter,
             pending_deltas,
+            on_screen,
             ..
         } = self;
 
@@ -857,7 +864,26 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
-        if is_visible {
+        // SysDash patch: the same picture does not need to be drawn again.
+        let skip = on_screen.skip(
+            &shapes,
+            pixels_per_point,
+            window.inner_size().into(),
+            !is_visible
+                || viewport_id != ViewportId::ROOT
+                || viewport_output.len() > 1
+                || !pending_deltas.is_empty()
+                || !viewport.actions_requested.is_empty(),
+            std::time::Instant::now(),
+        );
+        if skip {
+            integration
+                .egui_ctx
+                .request_repaint_after(super::unchanged::REFRESH);
+        }
+        std::thread::sleep(on_screen.rest(skip, std::time::Instant::now()));
+
+        if is_visible && !skip {
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
             {

@@ -69,6 +69,9 @@ struct WgpuWinitRunning<'app> {
     shared: Rc<RefCell<SharedState>>,
 
     pending_deltas: TexturesDelta,
+
+    /// SysDash patch.
+    on_screen: super::unchanged::OnScreen,
 }
 
 impl Drop for WgpuWinitRunning<'_> {
@@ -394,6 +397,7 @@ impl<'app> WgpuWinitApp<'app> {
             app,
             shared,
             pending_deltas: Default::default(),
+            on_screen: Default::default(),
         }))
     }
 }
@@ -632,6 +636,7 @@ impl WgpuWinitRunning<'_> {
             integration,
             shared,
             pending_deltas,
+            on_screen,
         } = self;
 
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
@@ -714,6 +719,7 @@ impl WgpuWinitRunning<'_> {
         };
 
         if !show_ui {
+            *on_screen = Default::default();
             // Nothing will be shown, so we run no egui pass at all.
             // That way all ui state is left untouched, and is still there
             // when this viewport becomes visible again.
@@ -768,6 +774,8 @@ impl WgpuWinitRunning<'_> {
 
         // ------------------------------------------------------------
 
+        on_screen.begin(&raw_input.events);
+
         // Runs the update, which could call immediate viewports,
         // so make sure we hold no locks here!
         let full_output = integration.update(app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
@@ -818,7 +826,24 @@ impl WgpuWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(window, event_loop, platform_output);
 
-        let vsync_secs = if is_visible {
+        // SysDash patch: the same picture does not need to be drawn again.
+        let skip = on_screen.skip(
+            &shapes,
+            pixels_per_point,
+            window.inner_size().into(),
+            !is_visible
+                || viewport_id != ViewportId::ROOT
+                || viewport_output.len() > 1
+                || !pending_deltas.is_empty()
+                || !viewport.actions_requested.is_empty(),
+            std::time::Instant::now(),
+        );
+        if skip {
+            egui_ctx.request_repaint_after(super::unchanged::REFRESH);
+        }
+        std::thread::sleep(on_screen.rest(skip, std::time::Instant::now()));
+
+        let vsync_secs = if is_visible && !skip {
             let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
 
             let mut screenshot_commands = vec![];
