@@ -4,7 +4,7 @@ This document describes the current implementation of **SysDash** (`sys-dashboar
 
 ## System Overview
 
-`sys-dashboard` is a single-binary native Linux desktop application built on `eframe`/`egui` `0.37`, `wgpu` `30` (Vulkan only, with OpenGL/`glow` fallback), `sysinfo` `0.40`, `rusqlite` `0.38` (bundled SQLite), `chrono` `0.4` (`clock` feature only), and `dirs` `6`.
+`sys-dashboard` is a single-binary native Linux desktop application built on `eframe`/`egui` `0.37`, `wgpu` `30` (Vulkan only, with OpenGL/`glow` fallback), `sysinfo` `0.40`, `rusqlite` `0.38` (bundled SQLite), `chrono` `0.4` (`clock` feature only), `dirs` `6`, and `resvg` `0.51` (SVG application icons).
 
 ```mermaid
 flowchart LR
@@ -27,7 +27,7 @@ flowchart LR
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
+| `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, rejection of software Vulkan, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
 | `src/app.rs` | `tr` / `trf!` localization helpers, `Page`, `ProcessSort`, `ProcessRow`, `Sample`, `App` struct, font/sysinfo/DB initialization |
 | `src/app/shell.rs` | `eframe::App` impl (`raw_input_hook`, `clear_color`, `ui`), palette mtime polling, pause/focus handling, sampling schedule, page-scoped refreshes, sidebar & central panel layout |
 | `src/app/sampling.rs` | `App::refresh()` plus the page-scoped `refresh_cpu_sensors()` and `refresh_gpus()`, history ring-buffer caps, PID-reuse-safe process history pruning, 60 s SQLite persistence |
@@ -58,7 +58,7 @@ flowchart LR
 | `src/app/process_pills.rs` | Accent silhouettes and finite hover and selection transitions |
 | `src/app/process_icons.rs` | Background XDG launcher index and icon decoding, with cached textures and monogram fallback |
 | `src/app/apps.rs` | `Shelf`: installed applications and terminal programs, scanned on a worker and grouped into `Kind` folders, with the usage of the running ones |
-| `src/app/apps/{desktop,packages}.rs` | `.desktop` parser and sections; pacman database reader and `flatpak list` |
+| `src/app/apps/{desktop,packages}.rs` | `.desktop` parser and sections; pacman, dpkg, RPM and Snap readers, and `flatpak list` |
 | `src/app/views/applications.rs` | Applications page: folders that open into a grid, selection and search |
 | `src/app/views/applications/` | `layout` (shelf and grid), `motion` (springs and the icons in flight), `order` (search and sorting), `hero`, `controls` and `paint` |
 | `src/app/drawer.rs` | Right-edge process detail drawer: staged opacity reveal, chips, executable/command, disk I/O, per-process history chart, guarded kill action |
@@ -85,7 +85,7 @@ flowchart LR
 
 1. Builds `NativeOptions` with `app_id = "sys-dashboard"`, window title `"Sys Dashboard"`, transparency enabled, initial inner size `1100×820`, minimum inner size `760×600`, and embedded icon `assets/hicolor/256x256/apps/sys-dashboard.png`.
 2. In `WgpuSetup::CreateNew`, sets `power_preference` to `wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower)`.
-3. Uses `eframe::Renderer::Glow` if `SYSDASH_OPENGL` is set to any value in the environment; otherwise uses Vulkan (`wgpu`).
+3. Uses `eframe::Renderer::Glow` if `SYSDASH_OPENGL` is set to any value in the environment; otherwise uses Vulkan (`wgpu`). `pick_card` never accepts a software adapter (`DeviceType::Cpu`), so a machine without a Vulkan card reaches the next step.
 4. Because `winit` allows only one event loop per process, if `run_native` returns `Err(eframe::Error::Wgpu(_))` and `SYSDASH_OPENGL` was not set, `main()` replaces the current process once via `CommandExt::exec` with `SYSDASH_OPENGL=1`, forwarding CLI arguments.
 5. `App::new(&cc.egui_ctx)`:
    - Embeds `Roboto-Regular.ttf` and `Roboto-Bold.ttf` into `FontFamily::Proportional`, scales Dark theme `text_styles` by `1.12` (capped at `22.`), and disables scroll fade (`scroll.fade.strength = 0.`).
@@ -128,7 +128,7 @@ flowchart LR
 | IPv4 interfaces | Background `ip -o -4 addr show scope global` every 5 s (plus once at startup) | `interfaces: Vec<String>` | Prefixed `VPN` for `tailscale*`, `tun*`, `wg*`, `vpn*`; otherwise `Local`. Click copies IP without CIDR suffix |
 | Battery | `Battery::read()` (one `uevent` read per supply) per tick | `battery_history` (120, watts) | Adds several packs, derives watts from current × voltage when needed, ignores peripherals; falls back to the Process count card if absent |
 | Processes | `refresh_processes_specifics(All, true, ...)` per tick (`UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`, `.without_tasks()`) | `process_rows`, `process_history` `(cpu%, ram%)` (120 per identity) | Threads excluded (`thread_kind().is_none()`); CPU normalized by logical core count |
-| Installed applications | A worker reads `.desktop` launchers and the pacman database directly and runs `flatpak list` once. It never executes a launcher. It rescans only while the page is visible and something changed | `apps::Library` | Icons are decoded on demand. Sizes, versions and terminal programs need pacman or Flatpak. Other distributions still get their launchers by section |
+| Installed applications | A worker reads `.desktop` launchers and the pacman, dpkg and Snap data directly, and runs `rpm -qa` and `flatpak list` once per scan. It never executes a launcher. It rescans only while the page is visible and something changed | `apps::Library` | Icons are decoded on demand. Sizes, versions and terminal programs need one of those sources. With any other package manager the launchers still appear by section, with an unknown size |
 | Process thread count | `sensors::thread_count(pid)` reading `/proc/<pid>/stat` (18th whitespace token after last `)`, field 20) | Lazy `OnceCell<usize>` per `ProcessRow` | Read only for visible rows, open drawer, or explicit `Threads` sort; defaults to `1` on read error |
 | CPU and RAM history | Each tick goes to the live ring. The average of each minute goes to SQLite `stats` while not suspended | `activity.history` (15 min) | Ranges up to 15 min read the ring and longer ones query `stats` when the range changes or a minute is saved. About 180 points with average and peak. A silence over 150 s breaks the line |
 | SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Shown next to the refresh rate in the Monitor tab |
@@ -155,11 +155,11 @@ By app groups processes by owner, executable and helper relationships. Shared ru
 
 The ten bits of `process_columns` toggle the default visibility of fields independently of sorting. PID and command belong to individual rows. Privacy mode always suppresses commands.
 
-The drawer can pin one process to the top of the page until it exits or the user stops following it. Pins and folds use the process identity and only live for the current session. Refresh invalidates the cached order. Scrolling only builds visible rows. PNG icons are decoded directly. SVG icons use optional `rsvg-convert` and `timeout`. Three background threads decode both.
+The drawer can pin one process to the top of the page until it exits or the user stops following it. Pins and folds use the process identity and only live for the current session. Refresh invalidates the cached order. Scrolling only builds visible rows. PNG icons are decoded directly. SVG icons are drawn by `resvg` inside the process, with external files disabled. Three background threads decode both. Icons come from the theme the desktop uses (`kdeglobals` in Plasma, `gsettings` in GNOME and its relatives, the GTK settings elsewhere).
 
 ### Installed applications
 
-`Shelf::load` runs on every frame of the page. The first call starts a worker, and later ones compare the dates of the launcher and pacman folders at most every 5 s. The old library stays on screen until the new one arrives. pacman's `db.lck` is watched too, because a package folder appears before its description.
+`Shelf::load` runs on every frame of the page. The first call starts a worker, and later ones compare the dates of the launcher and package database folders at most every 5 s. The old library stays on screen until the new one arrives. pacman's `db.lck` is watched too, because a package folder appears before its description.
 
 A launcher takes its section from `Categories`; the first matching rule in `desktop.rs` wins. Its package is the one that owns the `.desktop` file or the absolute program in `Exec`. Packages installed on purpose that bring commands and no visible launcher become terminal programs. `%VALIDATION%` `none` means that the package was built on this machine, which SysDash shows as AUR. A package shared by several launchers counts once in every total.
 

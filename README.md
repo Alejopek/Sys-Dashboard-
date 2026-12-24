@@ -64,9 +64,9 @@ SysDash only goes online to compare your version with the AUR, when you press th
 ## Good to know
 
 - **Optional tools**: `ip` and `ping` (network page), `pw-play` or `paplay` (sounds), `curl` (update check), `xdg-open` (links), `flatpak` (Flatpak applications).
-- **Applications page**: sizes, versions and terminal programs come from pacman and Flatpak. Other distributions list their launchers without them.
+- **Applications page**: sizes, versions and terminal programs come from pacman, dpkg, RPM, Snap and Flatpak. With any other package manager the page lists launchers only.
 - **Your data** stays in `~/.local/share/sys-dashboard/database.sqlite` (respects `$XDG_DATA_HOME`).
-- **Graphics trouble?** Set `SYSDASH_OPENGL=1` to force OpenGL.
+- **Graphics trouble?** SysDash uses OpenGL by itself when there is no graphics card with Vulkan. Set `SYSDASH_OPENGL=1` to force it.
 
 ## Build from source
 

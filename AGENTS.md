@@ -69,10 +69,11 @@ User-local install (separate from system packaging):
 16. **Generated palette**: `palette == MATERIAL` (`1000`) resolves from the thread-local installed by `Studio::install`. Variant order is persisted. The wallpaper watcher runs on its own thread and only while the palette or its page needs it.
 17. **Network requests**: only [src/app/updates.rs](src/app/updates.rs) talks to a server, after a click or with `prefs.check_updates` (off by default). Diagnostics must not include the host name, user name or paths.
 18. **Gauge motion**: use `shapes::settle`, not `animate_value_with_time`, for values that change with every sample.
-19. **Applications** ([src/app/apps.rs](src/app/apps.rs)): read launchers and the pacman database as files, run only `flatpak list`, and never execute a launcher. Scan on a worker, and rescan only while `Page::Apps` is visible and something changed.
+19. **Applications** ([src/app/apps.rs](src/app/apps.rs)): read launchers and the pacman, dpkg and Snap data as files, run only `rpm -qa` and `flatpak list`, and never execute a launcher. A size nobody reports is unknown, never `0 B`. Scan on a worker, and rescan only while `Page::Apps` is visible and something changed.
 
 ## Pitfalls
 
+- **Software Vulkan is rejected**: `pick_card` in `src/main.rs` skips `DeviceType::Cpu` adapters because llvmpipe under Vulkan costs several times more than OpenGL. With no other card, startup takes the fallback below.
 - **Vulkan fallback re-execs the process**: `winit` allows only one event loop per process, so on `eframe::Error::Wgpu(_)` when `SYSDASH_OPENGL` is unset, `main()` calls `Command::exec()` on `current_exe()` with `SYSDASH_OPENGL=1`. Preserve CLI argument forwarding and avoid infinite exec loops.
 - **Thread-local state in tests**: three modules use `thread_local!`—[src/app/palette.rs](src/app/palette.rs) (`ACTIVE_PALETTE`), [src/app/settings/preferences.rs](src/app/settings/preferences.rs) (`PREFS`, `PAUSED`), and [src/app/settings/timeline.rs](src/app/settings/timeline.rs) (`TIMES`). Restore or reset thread-local state if a unit test mutates it (see `accents_respond_to_scheme_brightness`).
 - **Linux `/proc/{pid}/stat` parsing**: executable names in field 2 can contain spaces and `)`. Always slice after `rposition(b')')` before indexing fields (see `thread_count` in [src/app/sensors.rs](src/app/sensors.rs)).
