@@ -32,6 +32,7 @@ User-local install (separate from system packaging):
 - `src/app/apps.rs`, `src/app/views/applications.rs` — installed applications: the scan worker and its page.
 - `assets/` — fonts (`Roboto-Regular.ttf`, `Roboto-Bold.ttf`), `logo.png`, and `hicolor/` icons. Fonts, `logo.png`, and the `256x256` icon are embedded at compile time via `include_bytes!`.
 - `sys-dashboard.desktop` — launcher template consumed by both `install-local.sh` and `PKGBUILD`.
+- `vendor/eframe/` — eframe 0.37.0 with one patch, selected through `[patch.crates-io]`. Read [vendor/README.md](vendor/README.md) before updating eframe, and keep the patch inside the lines marked `SysDash patch`.
 - `PKGBUILD` — Arch Linux recipe pinned to a specific commit and checksum.
 - **Do not edit, rely on, or commit**:
   - `dist/` — gitignored legacy Electron/AppImage artifacts.
@@ -70,6 +71,8 @@ User-local install (separate from system packaging):
 17. **Network requests**: only [src/app/updates.rs](src/app/updates.rs) talks to a server, after a click or with `prefs.check_updates` (off by default). Diagnostics must not include the host name, user name or paths.
 18. **Gauge motion**: use `shapes::settle`, not `animate_value_with_time`, for values that change with every sample.
 19. **Applications** ([src/app/apps.rs](src/app/apps.rs)): read launchers and the pacman, dpkg and Snap data as files, run only `rpm -qa` and `flatpak list`, and never execute a launcher. A size nobody reports is unknown, never `0 B`. Scan on a worker, and rescan only while `Page::Apps` is visible and something changed.
+20. **Pointer frames**: `raw_input_hook` in [src/app/shell.rs](src/app/shell.rs) draws at 30 fps unless there was a click, key or scroll in the last 1.5 s. The patched eframe then skips the frames that look the same. Anything drawn from a clock or a random value in every frame defeats it: painters must give the same shapes for the same state.
+21. **GPU memory**: `main` asks wgpu for `MemoryHints::MemoryUsage`. `PSS` does not show this memory. Read `drm-resident-*` in `/proc/PID/fdinfo` instead.
 
 ## Pitfalls
 

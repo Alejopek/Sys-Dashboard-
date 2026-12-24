@@ -27,7 +27,7 @@ flowchart LR
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, rejection of software Vulkan, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
+| `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, rejection of software Vulkan, small GPU memory blocks, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
 | `src/app.rs` | `tr` / `trf!` localization helpers, `Page`, `ProcessSort`, `ProcessRow`, `Sample`, `App` struct, font/sysinfo/DB initialization |
 | `src/app/shell.rs` | `eframe::App` impl (`raw_input_hook`, `clear_color`, `ui`), palette mtime polling, pause/focus handling, sampling schedule, page-scoped refreshes, sidebar & central panel layout |
 | `src/app/sampling.rs` | `App::refresh()` plus the page-scoped `refresh_cpu_sensors()` and `refresh_gpus()`, history ring-buffer caps, PID-reuse-safe process history pruning, 60 s SQLite persistence |
@@ -61,6 +61,7 @@ flowchart LR
 | `src/app/apps/{desktop,packages}.rs` | `.desktop` parser and sections; pacman, dpkg, RPM and Snap readers, and `flatpak list` |
 | `src/app/views/applications.rs` | Applications page: folders that open into a grid, selection and search |
 | `src/app/views/applications/` | `layout` (shelf and grid), `motion` (springs and the icons in flight), `order` (search and sorting), `hero`, `controls` and `paint` |
+| `vendor/eframe/` | eframe 0.37.0 patched to skip frames that are already on screen |
 | `src/app/drawer.rs` | Right-edge process detail drawer: staged opacity reveal, chips, executable/command, disk I/O, per-process history chart, guarded kill action |
 | `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, modal ink-open/shard-burst animations, transactional save on diff |
 | `src/app/settings/preferences.rs` | `Preferences` struct, defaults, `load()` validation, transactional `save()`, thread-local `PREFS`/`PAUSED`, `temperature()` formatter |
@@ -84,7 +85,7 @@ flowchart LR
 ### Startup (`src/main.rs`, `App::new`)
 
 1. Builds `NativeOptions` with `app_id = "sys-dashboard"`, window title `"Sys Dashboard"`, transparency enabled, initial inner size `1100×820`, minimum inner size `760×600`, and embedded icon `assets/hicolor/256x256/apps/sys-dashboard.png`.
-2. In `WgpuSetup::CreateNew`, sets `power_preference` to `wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower)`.
+2. In `WgpuSetup::CreateNew`, sets `power_preference` to `wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower)`, and asks for `MemoryHints::MemoryUsage`. The default reserves blocks of 64 and 128 MB, which integrated graphics take from system memory.
 3. Uses `eframe::Renderer::Glow` if `SYSDASH_OPENGL` is set to any value in the environment; otherwise uses Vulkan (`wgpu`). `pick_card` never accepts a software adapter (`DeviceType::Cpu`), so a machine without a Vulkan card reaches the next step.
 4. Because `winit` allows only one event loop per process, if `run_native` returns `Err(eframe::Error::Wgpu(_))` and `SYSDASH_OPENGL` was not set, `main()` replaces the current process once via `CommandExt::exec` with `SYSDASH_OPENGL=1`, forwarding CLI arguments.
 5. `App::new(&cc.egui_ctx)`:
@@ -108,6 +109,13 @@ flowchart LR
 7. Runs `self.refresh()` when `sample_times.is_empty()` or `(!suspended && last_tick.elapsed() >= interval)`. Keeps up to `120` sample `Instant`s and mirrors them into `settings::timeline`.
 8. Requests repaint after `1 s` when suspended, or `interval.saturating_sub(last_tick.elapsed())` when active.
 9. Renders sidebar (`liquid::frame` continuous contour + `SidebarMotion`), central scrollable page (with scrollbars hidden), page-scoped hardware refreshes, right-edge process drawer, Settings modal, and transition audio cues (`Cue::Navigate`, `Cue::Open`, `Cue::Close`).
+
+### Pointer frames
+
+egui runs the whole interface for every pointer move, and most of those frames look the same as the previous one. Two steps keep that cheap:
+
+1. `raw_input_hook` waits until 33 ms have passed since the last frame, unless there was a click, a key or a scroll in the last 1.5 s. Transitions keep the full rate.
+2. The patched eframe (`vendor/eframe/src/native/unchanged.rs`) compares the shapes with the ones on screen and skips tessellation and presentation when they match. It only applies to frames caused by the pointer, after the same picture was painted twice, and never for more than one second, so a lost frame heals by itself.
 
 ## Data Flow & Metrics
 
