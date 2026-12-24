@@ -13,6 +13,7 @@ flowchart LR
     Sampling --> Sensors["sensors.rs, hardware/ (/proc & /sys)"]
     Shell --> Tray["tray.rs (D-Bus thread)"]
     Shell --> Probe["network_probe.rs (Background thread)"]
+    Pages --> Apps["apps.rs (Scan worker)"]
     Sampling --> Probe
     Sampling --> DB["database.rs (SQLite)"]
     Shell --> Pages["dashboard.rs, views/, processes.rs"]
@@ -56,6 +57,10 @@ flowchart LR
 | `src/app/process_columns.rs` | Independently configurable fields, units and responsive column widths |
 | `src/app/process_pills.rs` | Accent silhouettes and finite hover and selection transitions |
 | `src/app/process_icons.rs` | Background XDG launcher index and icon decoding, with cached textures and monogram fallback |
+| `src/app/apps.rs` | `Shelf`: installed applications and terminal programs, scanned on a worker and grouped into `Kind` folders, with the usage of the running ones |
+| `src/app/apps/{desktop,packages}.rs` | `.desktop` parser and sections; pacman database reader and `flatpak list` |
+| `src/app/views/applications.rs` | Applications page: folders that open into a grid, selection and search |
+| `src/app/views/applications/` | `layout` (shelf and grid), `motion` (springs and the icons in flight), `order` (search and sorting), `hero`, `controls` and `paint` |
 | `src/app/drawer.rs` | Right-edge process detail drawer: staged opacity reveal, chips, executable/command, disk I/O, per-process history chart, guarded kill action |
 | `src/app/settings.rs` | `pages()` registry, `Panel` state, sidebar settings button, modal ink-open/shard-burst animations, transactional save on diff |
 | `src/app/settings/preferences.rs` | `Preferences` struct, defaults, `load()` validation, transactional `save()`, thread-local `PREFS`/`PAUSED`, `temperature()` formatter |
@@ -123,6 +128,7 @@ flowchart LR
 | IPv4 interfaces | Background `ip -o -4 addr show scope global` every 5 s (plus once at startup) | `interfaces: Vec<String>` | Prefixed `VPN` for `tailscale*`, `tun*`, `wg*`, `vpn*`; otherwise `Local`. Click copies IP without CIDR suffix |
 | Battery | `Battery::read()` (one `uevent` read per supply) per tick | `battery_history` (120, watts) | Adds several packs, derives watts from current × voltage when needed, ignores peripherals; falls back to the Process count card if absent |
 | Processes | `refresh_processes_specifics(All, true, ...)` per tick (`UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`, `.without_tasks()`) | `process_rows`, `process_history` `(cpu%, ram%)` (120 per identity) | Threads excluded (`thread_kind().is_none()`); CPU normalized by logical core count |
+| Installed applications | A worker reads `.desktop` launchers and the pacman database directly and runs `flatpak list` once. It never executes a launcher. It rescans only while the page is visible and something changed | `apps::Library` | Icons are decoded on demand. Sizes, versions and terminal programs need pacman or Flatpak. Other distributions still get their launchers by section |
 | Process thread count | `sensors::thread_count(pid)` reading `/proc/<pid>/stat` (18th whitespace token after last `)`, field 20) | Lazy `OnceCell<usize>` per `ProcessRow` | Read only for visible rows, open drawer, or explicit `Threads` sort; defaults to `1` on read error |
 | CPU and RAM history | Each tick goes to the live ring. The average of each minute goes to SQLite `stats` while not suspended | `activity.history` (15 min) | Ranges up to 15 min read the ring and longer ones query `stats` when the range changes or a minute is saved. About 180 points with average and peak. A silence over 150 s breaks the line |
 | SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Shown next to the refresh rate in the Monitor tab |
@@ -149,7 +155,17 @@ By app groups processes by owner, executable and helper relationships. Shared ru
 
 The ten bits of `process_columns` toggle the default visibility of fields independently of sorting. PID and command belong to individual rows. Privacy mode always suppresses commands.
 
-The drawer can pin one process to the top of the page until it exits or the user stops following it. Pins and folds use the process identity and only live for the current session. Refresh invalidates the cached order. Scrolling only builds visible rows. PNG icons are decoded directly. SVG icons use optional `rsvg-convert` and `timeout` on the same background worker.
+The drawer can pin one process to the top of the page until it exits or the user stops following it. Pins and folds use the process identity and only live for the current session. Refresh invalidates the cached order. Scrolling only builds visible rows. PNG icons are decoded directly. SVG icons use optional `rsvg-convert` and `timeout`. Three background threads decode both.
+
+### Installed applications
+
+`Shelf::load` runs on every frame of the page. The first call starts a worker, and later ones compare the dates of the launcher and pacman folders at most every 5 s. The old library stays on screen until the new one arrives. pacman's `db.lck` is watched too, because a package folder appears before its description.
+
+A launcher takes its section from `Categories`; the first matching rule in `desktop.rs` wins. Its package is the one that owns the `.desktop` file or the absolute program in `Exec`. Packages installed on purpose that bring commands and no visible launcher become terminal programs. `%VALIDATION%` `none` means that the package was built on this machine, which SysDash shows as AUR. A package shared by several launchers counts once in every total.
+
+`Shelf::track` runs once per process snapshot while the page is open. It charges each `ProcessGroups` group to the application whose program, or folder in `/usr/lib` or `/opt`, matches.
+
+`motion.rs` keeps one sprite per icon in flight. Every icon chases its current place from where it is, so opening, closing and sorting can be interrupted at any moment, and the page stops repainting when all of them land.
 
 ### Process Heat Scaling (`ProcessScale`)
 
@@ -282,9 +298,9 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 
 ### 2. Add a Navigation Page
 
-1. Add a variant to `enum Page` in `src/app.rs`.
+1. Append a variant to `enum Page` in `src/app.rs`. Applications, the latest one, has id `7`.
 2. Add `(Page::YourPage, Icon::..., tr("...", "..."))` to `settings::pages()` in `src/app/settings.rs` update its array length, and append the page to `Page` and `Page::from_id()`. Never reorder `Page`: its number is saved in SQLite.
-3. Update the `slot(..., i, 5)` column count and color array in `general_options` (`src/app/settings/sections.rs`) so the startup-view selector includes it.
+3. Check the startup-view tiles (`general_options` in `src/app/settings/sections.rs`). They share one row and shrink the names to fit, so verify them at `760×600`. Check the sidebar rows in `src/app/feedback.rs` too.
 4. Create `src/app/views/<name>.rs`, declare `mod <name>;` in `src/app/views.rs`, and dispatch `Page::YourPage => self.<name>_page(ui)` inside `render_page` in `src/app/shell.rs`.
 5. If the page needs an expensive `sysinfo` refresh (such as `disks`), trigger it in `shell.rs` inside `if !self.suspended && (entering || due)`.
 6. Update the navigation test in `src/app/feedback.rs` (and click coordinates in `src/app/settings.rs` if the startup-view layout shifts).
@@ -300,7 +316,7 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 ### 4. Add a Keyboard Shortcut
 
 1. Add a variant to `Action` and append it to `ACTIONS` with a stable name. Increase `COUNT` and add the default to `Shortcuts::default()`.
-2. Handle it in `App::run_action` and describe it in `describe` (`src/app/settings/keyboard.rs`). The sheet has 16 cells and the last one restores the defaults, so a new action needs another layout.
+2. Handle it in `App::run_action` and describe it in `describe` (`src/app/settings/keyboard.rs`). The sheet has two columns that share its height, and the restore button takes a last line when the cells are odd. Past 18 cells the rows get too short.
 
 ## Architectural Limitations
 

@@ -29,6 +29,7 @@ User-local install (separate from system packaging):
 - `src/main.rs` — viewport setup (`app_id = "sys-dashboard"`, transparent, min `760×600`, default `1100×820`), graphics backend selection, and one-shot OpenGL re-exec fallback.
 - `src/app.rs` — `App` state, font embedding, `tr`/`trf!` localization helpers, and core types (`Page`, `ProcessSort`, `ProcessRow`, `Sample`).
 - `src/app/` — focused submodules (shell loop, sampling, sensors, network probe, SQLite, settings, theme/palette, charts, views, drawer, feedback).
+- `src/app/apps.rs`, `src/app/views/applications.rs` — installed applications: the scan worker and its page.
 - `assets/` — fonts (`Roboto-Regular.ttf`, `Roboto-Bold.ttf`), `logo.png`, and `hicolor/` icons. Fonts, `logo.png`, and the `256x256` icon are embedded at compile time via `include_bytes!`.
 - `sys-dashboard.desktop` — launcher template consumed by both `install-local.sh` and `PKGBUILD`.
 - `PKGBUILD` — Arch Linux recipe pinned to a specific commit and checksum.
@@ -68,6 +69,7 @@ User-local install (separate from system packaging):
 16. **Generated palette**: `palette == MATERIAL` (`1000`) resolves from the thread-local installed by `Studio::install`. Variant order is persisted. The wallpaper watcher runs on its own thread and only while the palette or its page needs it.
 17. **Network requests**: only [src/app/updates.rs](src/app/updates.rs) talks to a server, after a click or with `prefs.check_updates` (off by default). Diagnostics must not include the host name, user name or paths.
 18. **Gauge motion**: use `shapes::settle`, not `animate_value_with_time`, for values that change with every sample.
+19. **Applications** ([src/app/apps.rs](src/app/apps.rs)): read launchers and the pacman database as files, run only `flatpak list`, and never execute a launcher. Scan on a worker, and rescan only while `Page::Apps` is visible and something changed.
 
 ## Pitfalls
 

@@ -13,7 +13,10 @@ A fast, native system monitor for Linux. See what your computer is doing, from e
 - **Network**: live throughput, ping and jitter to `1.1.1.1`, totals and click-to-copy IPv4 addresses.
 - **System**: distribution and hardware details, uptime, and battery draw, health and remaining time.
 - **Processes**: group by application, search, sort, inspect, and end processes with a confirmation step.
+- **Applications**: everything you have installed, in folders by kind that fill up with the space they take. Search by name or by purpose, and see what is running and how much it uses.
 - **Notification icon**: live CPU ring and RAM level, with the option to stay there after you close the window.
+
+![Installed applications in folders by kind](./screenshots/applications.png)
 
 ## Make it yours
 
@@ -50,8 +53,8 @@ Open **Sys Dashboard** from your application launcher.
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl + 1` to `7` | Change page (up to `6` while the GPU page is hidden) |
-| `Ctrl + F` | Search processes |
+| `Ctrl + 1` to `8` | Change page (up to `7` while the GPU page is hidden) |
+| `Ctrl + F` | Search processes or applications |
 | `Ctrl + P` | Pause sampling |
 | `Ctrl + ,` | Open settings |
 | `Esc` | Close the panel or dialog |
@@ -60,7 +63,8 @@ SysDash only goes online to compare your version with the AUR, when you press th
 
 ## Good to know
 
-- **Optional tools**: `ip` and `ping` (network page), `pw-play` or `paplay` (sounds), `curl` (update check), `xdg-open` (links).
+- **Optional tools**: `ip` and `ping` (network page), `pw-play` or `paplay` (sounds), `curl` (update check), `xdg-open` (links), `flatpak` (Flatpak applications).
+- **Applications page**: sizes, versions and terminal programs come from pacman and Flatpak. Other distributions list their launchers without them.
 - **Your data** stays in `~/.local/share/sys-dashboard/database.sqlite` (respects `$XDG_DATA_HOME`).
 - **Graphics trouble?** Set `SYSDASH_OPENGL=1` to force OpenGL.
 
