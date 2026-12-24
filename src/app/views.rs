@@ -57,7 +57,7 @@ fn grid_with(
     let max = ((w + 10.) / (min_width + 10.)).floor().max(1.) as usize;
     let columns = n.div_ceil(n.div_ceil(max));
     let width = (w + 10.) / columns as f32 - 10.;
-    let (rect, _) = ui.allocate_exact_size(
+    let (rect, area) = ui.allocate_exact_size(
         Vec2::new(w, n.div_ceil(columns) as f32 * (height + 10.) - 10.),
         egui::Sense::hover(),
     );
@@ -71,7 +71,8 @@ fn grid_with(
                 (i / columns) as f32 * (height + 10.),
             );
         let r = Rect::from_min_size(pos, Vec2::new(width, height));
-        let resp = ui.interact(r, ui.scope_id().with(egui::IdSalt::new(i)), sense);
+        // Sibling panels share `scope_id`, so two grids on a page would hover together.
+        let resp = ui.interact(r, area.id.with(egui::IdSalt::new(i)), sense);
         paint(i, r, &resp);
     }
 }
@@ -84,4 +85,36 @@ fn tile(p: &egui::Painter, r: Rect, c: Color32, hover: bool) {
         Stroke::new(1., with_alpha(c, if hover { 115 } else { 42 })),
         egui::StrokeKind::Inside,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::panel_icon;
+
+    #[test]
+    fn grids_in_sibling_panels_hover_separately() {
+        let ctx = egui::Context::default();
+        let mut hovered = Vec::new();
+        for _ in 0..3 {
+            hovered.clear();
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(egui::Pos2::new(60., 80.))],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                for panel in 0..2 {
+                    panel_icon(ui, "", Icon::Memory, Color32::WHITE, |ui| {
+                        grid(ui, 1, 100., 60., |_, _, resp| {
+                            if resp.hovered() {
+                                hovered.push(panel);
+                            }
+                        });
+                    });
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(hovered, [0]);
+    }
 }
