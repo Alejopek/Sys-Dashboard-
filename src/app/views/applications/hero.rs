@@ -153,7 +153,7 @@ impl Stage<'_> {
                 Subject::Section(i) => Some(look(self.library.folders[i].kind).0),
                 Subject::App(_) => None,
             };
-            if let Some(glyph) = glyph {
+            if let Some(glyph) = glyph.filter(|_| grow > 0.) {
                 let mut p = p.clone();
                 if let Subject::Section(i) = subject
                     && [before, self.subject()].contains(&Subject::Library)
@@ -395,10 +395,12 @@ impl Stage<'_> {
         let wave = filled.clone().map(|[_, wave]| wave.pos);
         let outline = wave
             .chain(filled.rev().map(|[floor, _]| floor.pos))
-            .collect();
+            .collect::<Vec<_>>();
         let line = Stroke::new(1., pour.color.gamma_multiply(0.9));
         p.add(liquid);
-        p.add(egui::Shape::closed_line(outline, line));
+        if outline.len() > 2 {
+            p.add(egui::Shape::closed_line(outline, line));
+        }
         if r.width() < 22. {
             return;
         }
@@ -561,7 +563,7 @@ impl Stage<'_> {
                 .interact(r, id("live", app), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             hover = touch(ui, &resp, title, false);
-            clicked = resp.on_hover_text(title).clicked();
+            clicked = self.chosen(&resp.on_hover_text(title));
         }
         p.rect_filled(r, 14., with_alpha(c, (30. + 26. * hover) as u8));
         p.rect_stroke(

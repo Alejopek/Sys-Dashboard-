@@ -96,8 +96,6 @@ struct Motion {
     keys: bool,
     /// Takes the keyboard focus on the next frame, since what had it is gone.
     heir: Option<egui::Id>,
-    /// Where the last click was.
-    tapped: Option<Pos2>,
     /// Color, tide and wave of the open surface.
     glass: Option<Spring<6>>,
 }
@@ -256,7 +254,11 @@ impl AppsView {
         } else {
             age(ui).min((now - self.motion.ready) as f32)
         };
-        let again = self.motion.again(ui);
+        // The second click of a double one would land on whatever the first one brought.
+        let button = egui::PointerButton::Primary;
+        let again = ui.input(|i| {
+            i.pointer.button_double_clicked(button) || i.pointer.button_triple_clicked(button)
+        });
         let mut stage = Stage {
             library,
             shelf,
@@ -284,8 +286,8 @@ impl AppsView {
     /// Undo the last step: the selection, the search and then the folder.
     fn back(&mut self) {
         let mut heir = id("folder", self.motion.section);
-        if let Some(app) = self.selected.take() {
-            heir = id("app", app);
+        if self.selected.take().is_some() {
+            heir = id("app", &self.picked);
         } else if self.query.is_empty() {
             self.open = None;
         } else {
@@ -400,7 +402,11 @@ impl AppsView {
         if !same {
             self.selected = None;
             if self.motion.keys && place != Place::Shelf {
-                self.motion.heir = self.cache.shown.first().map(|i| id("app", *i));
+                self.motion.heir = self
+                    .cache
+                    .shown
+                    .first()
+                    .map(|i| id("app", &library.apps[*i].id));
             }
         }
         self.motion.enter(place, library, now);
@@ -420,20 +426,6 @@ impl Place {
 }
 
 impl Motion {
-    /// The second click of a double one would land on whatever the first one brought.
-    fn again(&mut self, ui: &Ui) -> bool {
-        let click = ui.input(|i| {
-            let (p, button) = (&i.pointer, egui::PointerButton::Primary);
-            let again = p.button_double_clicked(button) || p.button_triple_clicked(button);
-            p.button_clicked(button).then(|| (p.interact_pos(), again))
-        });
-        let Some((at, again)) = click else {
-            return false;
-        };
-        let last = std::mem::replace(&mut self.tapped, at);
-        again && at.zip(last).is_some_and(|(a, b)| a.distance(b) < 12.)
-    }
-
     fn enter(&mut self, place: Place, library: &Library, now: f64) {
         self.since = now;
         self.before = self.place;
@@ -457,8 +449,8 @@ fn section(library: &Library, app: usize) -> usize {
     found.unwrap_or(0)
 }
 
-fn id(part: &str, i: usize) -> egui::Id {
-    egui::Id::unique("applications").with(egui::IdSalt::new((part, i)))
+fn id(part: &str, of: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    egui::Id::unique("applications").with(egui::IdSalt::new((part, of)))
 }
 
 /// Opacity of something that leaves the window, so nothing is cut by a hard line. It is gone
@@ -797,7 +789,7 @@ impl Stage<'_> {
             let info = &self.library.apps[app];
             let cell = grid.rect(i).translate(area.min.to_vec2() - vec2(0., top));
             let resp = ui
-                .interact(cell.shrink(2.), id("app", app), egui::Sense::click())
+                .interact(cell.shrink(2.), id("app", &info.id), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let hot = self.view.motion.hot[0] == Some(app);
             let hover = touch(ui, &resp, info.title(), hot);

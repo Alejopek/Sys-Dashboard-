@@ -78,7 +78,11 @@ impl Page {
     }
 
     fn click(&mut self, part: &str, i: usize) {
-        let r = self.ctx.read_response(id(part, i)).unwrap().rect;
+        let target = match part {
+            "app" => self.app(i),
+            _ => id(part, i),
+        };
+        let r = self.ctx.read_response(target).unwrap().rect;
         let pos = r.center();
         self.frame(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -101,6 +105,10 @@ impl Page {
                 modifiers: Modifiers::NONE,
             }]);
         }
+    }
+
+    fn app(&self, i: usize) -> egui::Id {
+        id("app", &self.library.apps[i].id)
     }
 
     fn place(&self) -> Place {
@@ -148,13 +156,13 @@ fn the_keyboard_keeps_its_place() {
     assert_eq!(page.place(), Place::Folder(1));
     let first = page.view.cache.shown[0];
     let focused = |page: &Page| page.ctx.memory(|m| m.focused());
-    assert_eq!(focused(&page), Some(id("app", first)));
+    assert_eq!(focused(&page), Some(page.app(first)));
     page.key(Key::Enter);
     page.rest();
     assert_eq!(page.view.selected, Some(first));
     page.key(Key::Escape);
     page.rest();
-    assert_eq!(focused(&page), Some(id("app", first)));
+    assert_eq!(focused(&page), Some(page.app(first)));
     page.key(Key::Escape);
     page.rest();
     assert_eq!((page.place(), focused(&page)), (Place::Shelf, Some(folder)));
@@ -265,6 +273,24 @@ fn a_rescan_with_the_same_content_is_invisible() {
     assert_eq!(page.view.motion.surfaces[1].at, [1.]);
     page.rest();
     assert_eq!(look(&page), before);
+}
+
+#[test]
+fn a_rescan_keeps_the_keyboard_on_the_same_application() {
+    let mut page = Page::new(vec2(1100., 820.));
+    page.rest();
+    page.click("folder", 1);
+    page.rest();
+    let app = page.app(page.view.cache.shown[2]);
+    page.ctx.memory_mut(|m| m.request_focus(app));
+    page.frames(2);
+    let mut apps = page.library.apps.clone();
+    apps.remove(0);
+    let _old = std::mem::replace(&mut page.library, tests::library(apps));
+    page.rest();
+    page.key(Key::Enter);
+    let selected = page.view.selected.map(|i| page.app(i));
+    assert_eq!(selected, Some(app));
 }
 
 #[test]
