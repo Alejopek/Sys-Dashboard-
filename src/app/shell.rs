@@ -10,6 +10,16 @@ pub(super) fn paused_label() -> String {
     trf!("En pausa{hint}", "Paused{hint}")
 }
 
+/// How long a frame waits before it is drawn. Full speed is for what follows a click, a key or a
+/// scroll. Everything else, mostly the pointer passing by, draws at half the rate.
+fn pacing(since_frame: Duration, since_action: Duration) -> Duration {
+    if since_action < Duration::from_millis(1500) {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(33).saturating_sub(since_frame)
+    }
+}
+
 impl App {
     fn render_page(&mut self, ui: &mut egui::Ui) {
         let page = self.page;
@@ -86,8 +96,24 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         input.max_texture_side = Some(input.max_texture_side.unwrap_or(2048).min(2048));
+        let passive = |event: &egui::Event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::MouseMoved(_)
+                    | egui::Event::PointerGone
+            )
+        };
+        if !input.events.iter().all(passive) || ctx.input(|i| i.pointer.any_down()) {
+            self.last_action = Instant::now();
+        }
+        std::thread::sleep(pacing(
+            self.last_frame.elapsed(),
+            self.last_action.elapsed(),
+        ));
+        self.last_frame = Instant::now();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -274,5 +300,19 @@ impl eframe::App for App {
                 Cue::Close
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_passive_frames_wait() {
+        let ms = Duration::from_millis;
+        assert_eq!(pacing(ms(2), ms(100)), Duration::ZERO);
+        assert_eq!(pacing(ms(8), ms(5000)), ms(25));
+        // After resting, the first frame is immediate.
+        assert_eq!(pacing(ms(900), ms(5000)), Duration::ZERO);
     }
 }
