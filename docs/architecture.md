@@ -15,7 +15,8 @@ flowchart LR
     Shell --> Probe["network_probe.rs (Background thread)"]
     Pages --> Apps["apps.rs (Scan worker)"]
     Sampling --> Probe
-    Sampling --> DB["database.rs (SQLite)"]
+    Recorder["recorder.rs (Minute thread)"] --> DB["database.rs (SQLite)"]
+    Recorder --> Sampling
     Shell --> Pages["dashboard.rs, views/, processes.rs"]
     Shell --> Overlays["drawer.rs, settings.rs"]
     Shell --> Visuals["liquid.rs, theme.rs, palette.rs, feedback.rs"]
@@ -30,9 +31,11 @@ flowchart LR
 | `src/main.rs` | `eframe::NativeOptions`, viewport sizing/transparency, `LowPower` `wgpu` preference, rejection of software Vulkan, small GPU memory blocks, one-shot `exec` fallback to `SYSDASH_OPENGL=1` |
 | `src/app.rs` | `tr` / `trf!` localization helpers, `Page`, `ProcessSort`, `ProcessRow`, `Sample`, `App` struct, font/sysinfo/DB initialization |
 | `src/app/shell.rs` | `eframe::App` impl (`raw_input_hook`, `clear_color`, `ui`), palette mtime polling, pause/focus handling, sampling schedule, page-scoped refreshes, sidebar & central panel layout |
-| `src/app/sampling.rs` | `App::refresh()` plus the page-scoped `refresh_cpu_sensors()` and `refresh_gpus()`, history ring-buffer caps, PID-reuse-safe process history pruning, 60 s SQLite persistence |
+| `src/app/sampling.rs` | `App::refresh()` plus the page-scoped `refresh_cpu_sensors()` and `refresh_gpus()`, history ring-buffer caps, PID-reuse-safe process history pruning, collection of the minutes saved by the recorder |
 | `src/app/sensors.rs` | `/proc/<pid>/stat` thread count and process display name fallback |
 | `src/app/hardware.rs`, `src/app/hardware/` | Sysfs readers with an injectable root: `battery`, `cpu` (hwmon per core, RAPL and its polkit unlock), `gpu` (DRM cards, `nvidia-smi` worker), `memory` (composition), `system` (distribution, DMI, packages) |
+| `src/app/recorder.rs` | Thread that saves the average CPU and RAM of every minute, in the window and in the resident process |
+| `src/app/autostart.rs` | Start with the session through a systemd user unit or an XDG autostart entry |
 | `src/app/tray.rs` | Status notifier icon with its own sampling thread, menu actions and the resident `--tray` mode |
 | `src/app/material.rs` | Generated palettes (`material-colors`, the engine of matugen), wallpaper lookup and watcher thread |
 | `src/app/shortcuts.rs` | `Action`, `Shortcuts`, validation, storage format, key capture and dispatch |
@@ -94,7 +97,7 @@ flowchart LR
    - Resolves the Caelestia scheme path and modification timestamp, and parses it if present.
    - Registers the `theme::Ink` plugin on `egui::Context`.
    - Initializes `sysinfo::{System, Networks, Disks, Users}` and discovers `hardware::{cpu::CpuSensors, gpu::Gpus}` (calling `new_with_refreshed_list()` for networks, disks, and users, with empty fallback for disks/users).
-   - Opens SQLite (`database::open()`), loads `light`, `sound`, the `stats` rows of the last 15 minutes, and `Preferences`, then activates thread-local preferences and palette and applies `egui::Visuals`.
+   - Opens SQLite (`database::open()`), loads `light`, `sound`, the minutes of the last quarter of an hour, and `Preferences`, then activates thread-local preferences and palette and applies `egui::Visuals`.
    - Spawns `network_probe::Probe::start()` and performs one initial `network_probe::interface_addresses()` read.
    - Loads `assets/logo.png` as a linear texture handle and sets the initial page to `Page::from_id(prefs.start)`, or to the page in `--page=<id>`.
    - Sets `last_tick = Instant::now() - Duration::from_secs(2)` with empty `sample_times`, ensuring the first frame collects an immediate sample.
@@ -139,14 +142,20 @@ egui runs the whole interface for every pointer move, and most of those frames l
 | Processes | `refresh_processes_specifics(All, true, ...)` per tick (`UpdateKind::OnlyIfNotSet` for `exe`/`user`/`cmd`, `.without_tasks()`) | `process_rows`, `process_history` `(cpu%, ram%)` (120 per identity) | Threads excluded (`thread_kind().is_none()`); CPU normalized by logical core count |
 | Installed applications | A worker reads `.desktop` launchers and the pacman, dpkg and Snap data directly, and runs `rpm -qa` and `flatpak list` once per scan. It never executes a launcher. It rescans only while the page is visible and something changed | `apps::Library` | Icons are decoded on demand. Sizes, versions and terminal programs need one of those sources. With any other package manager the launchers still appear by section, with an unknown size |
 | Process thread count | `sensors::thread_count(pid)` reading `/proc/<pid>/stat` (18th whitespace token after last `)`, field 20) | Lazy `OnceCell<usize>` per `ProcessRow` | Read only for visible rows, open drawer, or explicit `Threads` sort; defaults to `1` on read error |
-| CPU and RAM history | Each tick goes to the live ring. The average of each minute goes to SQLite `stats` while not suspended | `activity.history` (15 min) | Ranges up to 15 min read the ring and longer ones query `stats` when the range changes or a minute is saved. About 180 points with average and peak. A silence over 150 s breaks the line |
+| CPU and RAM history | Each tick goes to the live ring. `recorder.rs` saves the average of each minute in SQLite `minutes`, even when the window is hidden, unless the user pauses | `activity.history` (15 min) | Ranges up to 15 min read the ring and longer ones query `minutes` when the range changes or a minute is saved. About 180 points with average and peak. A silence over 150 s breaks the line |
 | SysDash self-usage | Looked up in `process_rows` by `std::process::id()` | Current only | Shown next to the refresh rate in the Monitor tab |
 
 ### Tray and resident mode
 
-`tray::Tray::start` runs one thread that registers the icon, samples CPU, RAM and battery every 3 s and only talks to D-Bus when something visible changed. It does not depend on `App::ui`, because compositors stop painting hidden windows. `App::sync_tray` sends preferences and receives `Action`s.
+`tray::Tray::start` runs one thread that registers the icon, samples CPU and RAM every 3 s and the battery every 30 s, and only talks to D-Bus when something visible changed. It does not depend on `App::ui`, because compositors stop painting hidden windows. `App::sync_tray` sends preferences and receives `Action`s.
 
 With `prefs.tray == 2`, closing the window makes `main()` replace the process with `--tray` through `exec`, which frees every graphics resource. Opening it again replaces the process once more, optionally with `--page=<id>`. A resident owns `$XDG_RUNTIME_DIR/sys-dashboard-tray.sock` and exits when a new window connects to it. The window never stays resident without a registered notification host, so it cannot become unreachable.
+
+### Recording in the background
+
+`recorder::Recorder` runs one thread that wakes once a minute, in the window and in the resident process. The kernel counters give the exact average between two reads, so nothing has to be sampled in between. It has its own SQLite connection and reports each saved minute to the window, which adds the ones it did not draw to the live ring. `save_minute` skips a minute that another window saved. Only a manual pause stops it: **Pause in background** rests the window alone.
+
+**Settings → Hardware → Start at login** runs the resident process with the session. `autostart::set` writes a systemd user unit wanted by `graphical-session.target` when that target is active, which covers compositors that ignore `~/.config/autostart`, and an XDG entry otherwise. The files are the only record of the choice. It selects **Stay on close**, and choosing another option turns it off.
 
 ### Power counters
 
@@ -186,7 +195,7 @@ A launcher takes its section from `Categories`; the first matching rule in `desk
 1. **Process identity is `(pid, start_time)`.** Never key selection, confirmation, or history by bare PID. `sampling.rs` prunes `process_history` to active `(pid, start_time)` pairs every tick, and `drawer.rs` re-refreshes the target PID and verifies `p.start_time() == row.started` before calling `process.kill()`.
 2. **UI thread stays non-blocking for periodic probes and audio.** `network_probe::Probe` uses a detached thread, `mpsc::sync_channel(1)`, and `Arc::downgrade(&enabled)` so it stops automatically when `App` drops. `feedback::play` spawns a short-lived thread per cue to synthesize 48 kHz mono `s16le` PCM and pipe it to `pw-play` or `paplay`.
 3. **Thread-local UI state is refreshed before drawing.** `palette::ACTIVE_PALETTE`, `settings::preferences::{PREFS, PAUSED}`, and `settings::timeline::TIMES` are `thread_local!` cells. `shell.rs` calls `settings::activate(self.prefs, self.suspended)` every frame and `settings::record_times(&self.sample_times)` on each sample. Unit tests exercising non-default preferences must call `activate(...)` on their thread.
-4. **Pause suspends collection and destructive actions.** While `suspended` is true, system/GPU/disk/sensor refreshes stop, `probe.set_enabled(false)` pauses background probes, and the process kill button is disabled. The clock still reads wall time but skips its `0.24 s` digit-roll animation (same when unfocused, reduced motion, or a modal is open).
+4. **Pause suspends collection and destructive actions.** The recorder is the exception: it only stops for a manual pause. While `suspended` is true, system/GPU/disk/sensor refreshes stop, `probe.set_enabled(false)` pauses background probes, and the process kill button is disabled. The clock still reads wall time but skips its `0.24 s` digit-roll animation (same when unfocused, reduced motion, or a modal is open).
 5. **Privacy and termination safeguards.** When `prefs.private` is enabled, `sampling.rs` omits `.with_cmd(...)`, `settings.rs` clears `process_filter`, existing `row.command` strings, and resets `ProcessSort::Arguments` to `ProcessSort::Cpu`, the Command sort pill is hidden, and the drawer displays "Hidden for privacy". Process termination is disabled when `prefs.readonly` or `suspended`, and defaults to a two-click confirmation within `4 s` tied to `(pid, start_time)`.
 6. **Non-overlapping radial theme reveal (`theme::Ink`).** `set_light` defers palette mutation via `theme_pending` instead of changing colors mid-frame. `Ink` snapshots `out.shapes`, re-lays out text galleys from `galley.job` in `on_end_pass` (avoiding stale font-atlas UVs), and clips tessellated triangles against a shared 96-sided radial mask. Whole shapes, batches and triangles outside the moving boundary take fast paths. The old and new regions are complementary so translucent glass composites once. Run `cargo test --release --locked benchmark_gallery -- --ignored --nocapture` to measure CPU time and geometry counts. Any viewport resize cancels the active reveal.
 7. **Continuous elastic geometry and damped spring stability.** `SidebarMotion` is an analytical damped spring (`ω = 16`, decay `10`, `dt` clamped to `<= 1.0 s`) that preserves velocity on mid-flight reversal and snaps at `|delta| < 0.001 && |velocity| < 0.035`. `liquid::frame` clamps the active-tab center inside the rail so inner seam coordinates remain monotonic even if a compositor shrinks the window below `760×600`.
@@ -240,13 +249,11 @@ A launcher takes its section from `Categories`; the first matching rule in `desk
 ### Schema
 
 ```sql
-CREATE TABLE IF NOT EXISTS stats (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    cpu REAL,
-    ram REAL,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE IF NOT EXISTS minutes (
+    at INTEGER PRIMARY KEY, -- Unix time
+    cpu INTEGER NOT NULL,   -- tenths of a percent
+    ram INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS stats_time ON stats(timestamp);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value INTEGER NOT NULL
@@ -256,6 +263,8 @@ CREATE TABLE IF NOT EXISTS shortcuts (
     keys TEXT NOT NULL
 );
 ```
+
+`database::open` moves the rows of `stats`, the table of releases up to 1.9.2, into `minutes` and drops it in one transaction. An older release opened afterwards starts with an empty history.
 
 ### Persisted Keys (`settings` table)
 
@@ -293,7 +302,7 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 
 - Changing anything inside the Settings modal commits all `Preferences` keys plus `sound` in a single SQLite transaction when `(self.prefs, self.sound)` differs from the pre-frame snapshot.
 - Sidebar toggles for `light` and `sound` write immediately via `database::save_flag`.
-- **Reset** (confirmed in modal footer) restores `Preferences::default()`, `sound = true`, `paused = false`, and `light = false` (via `set_light`). It **preserves** the `stats` history table.
+- **Reset** (confirmed in modal footer) restores `Preferences::default()`, `sound = true`, `paused = false`, and `light = false` (via `set_light`). It also turns off starting at login and **preserves** the `minutes` history table.
 - **Session-only (not persisted)**: `paused`, `sidebar_collapsed`, `memory_view` (Overview top-5 CPU/RAM switch), `process_sort`, `process_descending`, `process_filter`, `selected_process`, `process_drawer_open`, and current `page`.
 
 ## Extension Recipes
@@ -334,7 +343,7 @@ CREATE TABLE IF NOT EXISTS shortcuts (
 - **Linux-specific collectors**: `sensors.rs` reads `/proc` and `/sys` directly, and `network_probe.rs` / `feedback.rs` invoke `ip`, `ping`, `pw-play`, and `paplay` with no cross-platform abstraction.
 - **Synchronous initial interface lookup**: `App::new` calls `network_probe::interface_addresses()` once on the UI thread before the periodic worker takes over.
 - **Hardcoded ping target**: `ping_stats()` probes `1.1.1.1` (2 ICMP packets, 1 s timeout every 5 s). Offline or ICMP-filtered environments display `N/A` and clear latency/jitter history.
-- **`stats` grows by default**: A row is appended every 60 s while running and not suspended, about 37 MB a year with its index. `prefs.retention` limits it and starts at `Forever`, so nothing is deleted until the user chooses a period.
+- **`minutes` grows by default**: A row is appended every 60 s while SysDash runs and is not paused by hand, about 8 MB a year. `prefs.retention` limits it and starts at `Forever`, so nothing is deleted until the user chooses a period.
 - **Sensor coverage depends on the driver**: AMD CPUs have no per-core temperature, Intel integrated graphics share the package sensor, and `nouveau` reports little more than temperature.
 - **Untested hardware paths**: AMD and NVIDIA readers are covered by fixtures, not by real cards.
 - **Shared RSS is separate from composition**: the composition counts physical pages once, while process and application rows add resident memory.

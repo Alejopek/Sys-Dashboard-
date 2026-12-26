@@ -128,6 +128,14 @@ impl History {
         Some((cpu / n, ram / n))
     }
 
+    /// A minute reached the database. It also covers the time without live samples.
+    pub fn saved(&mut self, (at, cpu, ram): Measure) {
+        if self.end().is_none_or(|end| at - end > 30.) {
+            self.push(at, cpu, ram);
+        }
+        self.invalidate();
+    }
+
     /// Stored measurements changed.
     pub fn invalidate(&mut self) {
         self.points = None;
@@ -217,12 +225,9 @@ mod tests {
     #[test]
     fn long_ranges_read_stored_minutes_and_pruning_respects_the_limit() {
         let db = database::open();
-        for (age, cpu) in [("-40 days", 90.), ("-3 days", 30.), ("-10 minutes", 20.)] {
-            db.execute(
-                "INSERT INTO stats(cpu,ram,timestamp) VALUES(?1,50,datetime('now',?2))",
-                rusqlite::params![cpu, age],
-            )
-            .unwrap();
+        let day = f64::from(DAY);
+        for (age, cpu) in [(40. * day, 90.), (3. * day, 30.), (600., 20.)] {
+            database::save_minute(&db, (now() - age, cpu, 50.)).unwrap();
         }
         let mut history = History::load(&db);
         assert_eq!(history.live.len(), 1);
@@ -240,26 +245,18 @@ mod tests {
     }
 
     #[test]
-    fn another_window_cannot_shorten_what_is_kept() {
-        let mut app = super::super::App::new(&eframe::egui::Context::default());
-        app.db
-            .execute_batch(
-                "INSERT INTO stats(cpu,ram,timestamp) VALUES(1,1,datetime('now','-9 days'));
-                 INSERT INTO settings VALUES('retention',0)",
-            )
-            .unwrap();
-        // This window still holds the old choice of one day.
-        app.prefs.retention = 5;
-        app.save_prefs();
-        let minute = std::time::Duration::from_secs(61);
-        app.last_saved = std::time::Instant::now().checked_sub(minute).unwrap();
-        app.refresh();
-        assert_eq!(database::storage(&app.db).0, 2);
-        database::save_value(&app.db, "retention", 5).unwrap();
-        app.last_saved = std::time::Instant::now().checked_sub(minute).unwrap();
-        app.refresh();
-        assert_eq!(database::storage(&app.db).0, 2);
-        assert_eq!(database::older(&app.db, Some(1)), 0);
+    fn saved_minutes_fill_only_what_was_not_drawn() {
+        let db = database::open();
+        let mut history = History::default();
+        history.push(1000., 10., 50.);
+        // The window was visible for this one and hidden for the rest.
+        history.saved((1010., 90., 50.));
+        assert_eq!(history.live.len(), 1);
+        history.saved((1070., 20., 50.));
+        history.saved((1130., 30., 50.));
+        history.push(1140., 40., 50.);
+        assert_eq!(history.live.len(), 4);
+        assert_eq!(history.points(&db, 900).len(), 4);
     }
 
     #[test]
@@ -268,10 +265,11 @@ mod tests {
         let db = database::open();
         db.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<525600)
-             INSERT INTO stats(cpu,ram,timestamp)
-             SELECT abs(random()%100), 50, datetime('now','-'||(525600-i)||' minutes') FROM n",
+             INSERT INTO minutes(at,cpu,ram)
+             SELECT unixepoch()-(525600-i)*60, abs(random()%1000), 500 FROM n",
         )
         .unwrap();
+        eprintln!("bytes={}", database::storage(&db).1);
         let mut history = History::load(&db);
         for range in RANGES {
             history.invalidate();

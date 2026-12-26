@@ -14,7 +14,7 @@ A fast, native system monitor for Linux. See what your computer is doing, from e
 - **System**: distribution and hardware details, uptime, and battery draw, health and remaining time.
 - **Processes**: group by application, search, sort, inspect, and end processes with a confirmation step.
 - **Applications**: everything you have installed, in folders by kind that fill up with the space they take. Search by name or by purpose, and see what is running and how much it uses.
-- **Notification icon**: live CPU ring and RAM level, with the option to stay there after you close the window.
+- **Notification icon**: live CPU ring and RAM level, with the option to stay there after you close the window or to start with your session. It keeps recording with about 7 MB of memory.
 
 ![Installed applications in folders by kind](./screenshots/applications.png)
 
@@ -24,7 +24,7 @@ A fast, native system monitor for Linux. See what your computer is doing, from e
 - **Language and clock**: English or Spanish, 12 or 24 hours, with optional seconds.
 - **Shortcuts**: record your own under **Settings → General → Keyboard shortcuts**.
 - **Privacy**: hide command-line arguments, or switch to read-only so nothing can be ended.
-- **History**: choose how long measurements are kept, from one day to forever, under **Settings → Monitor**.
+- **History**: recorded every minute, even while the window is hidden. Choose how long measurements are kept, from one day to forever, under **Settings → Monitor**.
 - **Calm**: reduce motion, mute sounds, and pause sampling when the window is not focused.
 
 ## Install

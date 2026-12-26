@@ -167,6 +167,13 @@ impl eframe::App for App {
             || (self.prefs.auto_pause
                 && ctx.input(|i| !i.focused || i.viewport().minimized.unwrap_or(false)));
         settings::activate(self.prefs, self.suspended);
+        if let Some((recorder, _)) = &mut self.recorder {
+            // Pausing in the background only rests the window.
+            recorder.set_paused(self.paused);
+        }
+        if !self.suspended {
+            self.collect_saved();
+        }
         self.probe
             .set_enabled(!self.suspended && self.page == Page::Network);
         let interval = Duration::from_millis(self.prefs.interval());

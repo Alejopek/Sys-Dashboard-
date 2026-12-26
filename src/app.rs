@@ -9,6 +9,7 @@ fn tr(es: &'static str, en: &'static str) -> &'static str {
 
 mod activity;
 mod apps;
+mod autostart;
 mod catalog;
 mod charts;
 mod clock;
@@ -30,6 +31,7 @@ mod process_icons;
 mod process_pills;
 mod process_tree;
 mod processes;
+mod recorder;
 mod sampling;
 mod sensors;
 mod settings;
@@ -200,7 +202,10 @@ pub(super) struct App {
     last_tick: Instant,
     last_frame: Instant,
     last_action: Instant,
-    last_saved: Instant,
+    /// Saves the history on its own thread. Absent in tests.
+    recorder: Option<(recorder::Recorder, recorder::Saved)>,
+    /// SysDash starts in the background with the session.
+    autostart: bool,
     memory_view: bool,
     error: Option<String>,
     page: Page,
@@ -361,7 +366,8 @@ impl App {
             last_tick: Instant::now() - Duration::from_secs(2),
             last_frame: Instant::now(),
             last_action: Instant::now(),
-            last_saved: Instant::now(),
+            recorder: (!cfg!(test)).then(recorder::Recorder::start),
+            autostart: autostart::enabled(),
             memory_view: false,
             error: None,
             page: Page::from_id(prefs.start).unwrap_or(Page::General),

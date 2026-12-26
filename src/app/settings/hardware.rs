@@ -1,53 +1,73 @@
 //! Notification icon, integrated graphics and sensor permissions.
-use super::controls::{center, control, label, slot, switch, tile};
+use super::controls::{animate, control, knob, label, slot, switch, tile};
 use crate::app::{
-    App, Icon, amber, blue, hardware::cpu::Access, muted, paint_icon, primary, purple, secondary,
-    teal, tertiary, tr, with_alpha,
+    App, Cue, Icon, amber, autostart, blue, hardware::cpu::Access, muted, paint_icon, primary,
+    purple, secondary, teal, tertiary, tr, with_alpha,
 };
 use eframe::egui::{Rect, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 impl App {
     pub(super) fn hardware_options(&mut self, ui: &Ui, top: Rect, mid: Rect, low: Rect) {
         let p = ui.painter();
-        for (i, name) in [
-            tr("Sin icono", "No icon"),
-            tr("Icono en notificaciones", "Notification icon"),
-            tr("Seguir al cerrar", "Stay after closing"),
+        label(
+            p,
+            top.min + vec2(0., 16.),
+            tr("En segundo plano", "In the background"),
+            17.,
+            secondary(),
+        );
+        let tiles = top.with_min_y(top.top() + 44.);
+        // Above the choice it depends on.
+        self.autostart_pill(ui, slot(top.with_max_y(top.top() + 34.), 2, 3));
+        let quits = tr("Cierra del todo", "Closing quits");
+        for (i, (name, detail)) in [
+            (tr("Sin icono", "No icon"), quits),
+            (tr("Con la ventana", "With window"), quits),
+            (
+                tr("Seguir al cerrar", "Stay on close"),
+                tr("Sigue registrando", "Keeps recording"),
+            ),
         ]
         .into_iter()
         .enumerate()
         {
-            let a = slot(top, i, 3);
+            let a = slot(tiles, i, 3);
             let c = tertiary();
-            let (click, h) = tile(ui, a, name, self.prefs.tray == i, c);
+            let selected = self.prefs.tray == i;
+            let title = trf!("{name}: {detail}", "{name}: {detail}");
+            let (click, h) = tile(ui, a, &title, selected, c);
             if click {
                 self.prefs.tray = i;
+                if i < 2 {
+                    self.set_autostart(false);
+                }
             }
+            label(
+                p,
+                a.left_center() + vec2(18., -10.),
+                name,
+                14.,
+                if selected { c } else { secondary() },
+            );
+            label(p, a.left_center() + vec2(18., 11.), detail, 12., muted());
             // A miniature desktop: panel, notification icon and window.
-            let screen = a.shrink2(vec2(18., 13.)).with_max_y(a.bottom() - 38.);
-            p.rect_filled(screen, 11., with_alpha(secondary(), 17));
-            let bar = screen.shrink(5.).with_max_y(screen.top() + 21.);
-            p.rect_filled(bar, 8., with_alpha(secondary(), 32));
+            let screen = Rect::from_center_size(a.right_center() - vec2(47., 0.), vec2(62., 64.));
+            p.rect_filled(screen, 10., with_alpha(secondary(), 17));
+            let bar = screen.shrink(4.).with_max_y(screen.top() + 18.);
+            p.rect_filled(bar, 7., with_alpha(secondary(), 32));
             p.circle_filled(
-                bar.left_center() + vec2(11., 0.),
-                3.,
+                bar.left_center() + vec2(9., 0.),
+                2.5,
                 with_alpha(secondary(), 110),
             );
-            for n in 0..2 {
-                p.circle_filled(
-                    bar.right_center() - vec2(11. + n as f32 * 13., 0.),
-                    3.5,
-                    with_alpha(secondary(), 90),
-                );
-            }
             if i > 0 {
-                let at = bar.right_center() - vec2(40., 0.);
-                p.circle_filled(at, 8. + 2.5 * h, with_alpha(c, 60));
-                p.circle_stroke(at, 5.5 + h, Stroke::new(2.4, c));
+                let at = bar.right_center() - vec2(10., 0.);
+                p.circle_filled(at, 6.5 + 2. * h, with_alpha(c, 60));
+                p.circle_stroke(at, 4. + h, Stroke::new(2., c));
             }
             let window = Rect::from_center_size(
-                screen.center() + vec2(0., 13.),
-                vec2(screen.width() * 0.5, screen.height() - 44.) * (1. + 0.05 * h),
+                screen.center() + vec2(0., 9.),
+                vec2(38., 28.) * (1. + 0.06 * h),
             );
             if i == 2 {
                 // The window is gone while the icon stays.
@@ -78,7 +98,6 @@ impl App {
                     with_alpha(c, 170),
                 );
             }
-            center(p, a.center_bottom() - vec2(0., 20.), name, 14., secondary());
         }
 
         let left = slot(mid, 0, 2);
@@ -261,6 +280,43 @@ impl App {
                     _ => tr("No disponible", "Unavailable"),
                 }
             ));
+        }
+    }
+
+    /// Starting with the session leaves only the icon, so it needs the option that stays.
+    fn autostart_pill(&mut self, ui: &Ui, r: Rect) {
+        let c = teal();
+        let title = tr("Iniciar con la sesión", "Start at login");
+        let (resp, h) = control(ui, r, title, Some(self.autostart), c);
+        let t = animate(ui, &resp, self.autostart);
+        if resp
+            .on_hover_text(tr(
+                "Arranca sin ventana y registra CPU y RAM desde el primer minuto.",
+                "Starts without a window and records CPU and RAM from the first minute.",
+            ))
+            .clicked()
+        {
+            self.set_autostart(!self.autostart);
+            if self.autostart {
+                self.prefs.tray = 2;
+            }
+        }
+        let p = ui.painter();
+        p.rect_filled(r, 17., with_alpha(c, (16. + t * 8. + h * 12.) as u8));
+        label(p, r.left_center() + vec2(16., 0.), title, 13.5, secondary());
+        knob(p, r.right_center() - vec2(28., 0.), t, c);
+    }
+
+    pub(super) fn set_autostart(&mut self, on: bool) {
+        if self.autostart == on {
+            return;
+        }
+        match autostart::set(on) {
+            Ok(()) => {
+                self.autostart = on;
+                self.cue = Some(Cue::Switch(on));
+            }
+            Err(e) => self.error = Some(e.to_string()),
         }
     }
 }

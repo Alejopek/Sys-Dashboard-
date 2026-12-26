@@ -1,5 +1,5 @@
 use super::{
-    App, Battery, Duration, Flow, HashSet, Instant, ProcessRow, Sample, System, VecDeque, database,
+    App, Battery, Flow, HashSet, ProcessRow, Sample, System, VecDeque,
     hardware::{memory::Composition, push},
     history, network_probe, process_program, tr,
 };
@@ -181,19 +181,18 @@ impl App {
         }
         let ram = (used * 100. / total.max(0.001)) as f32;
         self.activity.history.push(history::now(), cpu, ram);
-        if self.last_saved.elapsed() >= Duration::from_secs(60)
-            && let Some((cpu, ram)) = self.activity.history.minute()
-        {
-            // The longest of both periods wins if another window changed it.
-            let keep =
-                super::settings::Preferences::stored_retention(&self.db).min(self.prefs.retention);
-            let saved = database::save_sample(&self.db, cpu, ram)
-                .and_then(|_| database::prune(&self.db, history::RETENTION[keep]));
-            if let Err(e) = saved {
-                self.error = Some(e.to_string());
+    }
+
+    /// Take in the minutes saved since the last frame, which can be many after being hidden.
+    pub(super) fn collect_saved(&mut self) {
+        let Some((_, saved)) = &self.recorder else {
+            return;
+        };
+        for minute in saved.try_iter() {
+            match minute {
+                Ok(measure) => self.activity.history.saved(measure),
+                Err(error) => self.error = Some(error),
             }
-            self.activity.history.invalidate();
-            self.last_saved = Instant::now();
         }
     }
 }

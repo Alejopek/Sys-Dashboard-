@@ -497,6 +497,7 @@ impl App {
             ) {
                 self.cue = Some(Cue::Clear);
                 self.prefs = Preferences::default();
+                self.set_autostart(false);
                 self.panel.retention = Default::default();
                 self.sound = true;
                 self.paused = false;
@@ -574,13 +575,9 @@ mod tests {
         click(&mut app, 180., 360.);
         assert!(app.prefs.auto_pause);
         // Keeping less only deletes after the confirmation.
-        for age in ["-400 days", "-2 days", "-1 hours"] {
-            app.db
-                .execute(
-                    "INSERT INTO stats(cpu,ram,timestamp) VALUES(1,1,datetime('now',?1))",
-                    [age],
-                )
-                .unwrap();
+        for hours in [400 * 24, 2 * 24, 1] {
+            let at = crate::app::history::now() - f64::from(hours) * 3600.;
+            crate::app::database::save_minute(&app.db, (at, 1., 1.)).unwrap();
         }
         let stored = |app: &App| crate::app::database::storage(&app.db).0;
         click(&mut app, 666., 450.);
@@ -634,6 +631,14 @@ mod tests {
         assert_eq!(app.panel.section, 3);
         click(&mut app, 600., 270.);
         assert_eq!(app.prefs.tray, 2);
+        // Starting with the session needs the icon that stays, in both directions.
+        click(&mut app, 380., 270.);
+        assert_eq!((app.prefs.tray, app.autostart), (1, false));
+        click(&mut app, 600., 196.);
+        assert_eq!((app.prefs.tray, app.autostart), (2, true));
+        click(&mut app, 380., 270.);
+        assert_eq!((app.prefs.tray, app.autostart), (1, false));
+        click(&mut app, 600., 270.);
         if !app.gpus.has_dedicated() {
             click(&mut app, 180., 360.);
             assert!(app.prefs.gpu);

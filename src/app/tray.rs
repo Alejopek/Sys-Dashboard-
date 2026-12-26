@@ -9,7 +9,9 @@ use super::{
         battery::{Battery, Flow},
         gpu,
     },
-    heat, settings, tr,
+    heat,
+    recorder::Recorder,
+    settings, tr,
 };
 use eframe::egui::{self, Color32};
 use ksni::{
@@ -489,6 +491,8 @@ pub fn run_resident() {
             });
         }
     }
+    // Lives as long as this process. Nobody here draws what it saves.
+    let _recorder = Recorder::start().0;
     let tray = Tray::start(prefs, false, None);
     let action = tray.actions.recv().unwrap_or(Action::Quit);
     if let Some(path) = path {

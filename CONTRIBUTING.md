@@ -56,6 +56,8 @@ cargo test --locked
 | `src/app/sampling.rs` | Process identity tracking, privacy mode clearing `command`, lazy thread reads, stale PID history pruning |
 | `src/app/processes.rs` | Safe `ProcessScale` bounds on an empty process list |
 | `src/app/hardware/` | Energy counter wraparound, battery firmware variants, hybrid and multi-socket core mapping, integrated/dedicated GPU classification, sleeping cards, `nvidia-smi` parsing, memory parts adding up, release files |
+| `src/app/recorder.rs`, `src/app/database.rs` | Retention, one row per minute, migration of older histories |
+| `src/app/autostart.rs` | Unit and desktop entry, and the way back to the program |
 | `src/app/tray.rs` | Icon pixels for load and pause, menu language and actions |
 | `src/app/material.rs` | Contrast of the nine variants, reference scheme, colors read from an image |
 | `src/app/shortcuts.rs` | Storage, swaps, exact dispatch and recording |
@@ -112,6 +114,7 @@ When changing UI, rendering, or platform interactions, verify manually:
 | Generated palettes and wallpaper | `src/app/material.rs`, `src/app/settings/material.rs` |
 | Update check, links and diagnostics | `src/app/updates.rs`, `src/app/settings/about.rs` |
 | Notification icon and resident mode | `src/app/tray.rs` |
+| Background history and start at login | `src/app/recorder.rs`, `src/app/autostart.rs` |
 | SQLite schema and persistence | `src/app/database.rs` |
 | Settings modal, tabs, prefs, timeline | `src/app/settings.rs`, `src/app/settings/` |
 | Overview and hardware pages | `src/app/dashboard.rs`, `src/app/views.rs`, `src/app/views/` |
