@@ -78,7 +78,8 @@ flowchart LR
 | `src/app/palette.rs` | `Palette`, `ACTIVE_PALETTE` thread-local, Caelestia scheme parser, luminance-aware accents, 5-stop `heat()` ramp, `apply_egui_palette` |
 | `src/app/theme.rs` | `Palette::for_mode(light)`, sidebar dark/light toggle, `Ink` `egui::Plugin` performing non-overlapping radial theme reveal |
 | `src/app/liquid.rs` | `SidebarMotion` analytical damped spring, embedded logo loader, `compact_window`, continuous sidebar/content contour mesh, `resource_selector`, drawer contour mesh |
-| `src/app/feedback.rs` | Procedural PCM `Cue` playback via `pw-play`/`paplay`, `spring()`, `age()`, `Indicator`, sidebar `navigation()` and sound toggle |
+| `src/app/sound.rs` | `Cue`, the frame comparison that picks it (`Scene`), stereo synthesis (`Mix`) and playback via `pw-play`/`paplay` |
+| `src/app/feedback.rs` | `spring()`, `age()`, `Indicator`, sidebar `navigation()` and sound toggle |
 
 ## Startup & Frame Lifecycle
 
@@ -225,7 +226,7 @@ A launcher takes its section from `Categories`; the first matching rule in `desk
 ### Motion, Sound & Accessibility
 
 - Animations: `SidebarMotion` (sidebar & drawer), `feedback::spring` (page entry & cards), `feedback::squash` (toggle knobs), `resource_selector` stretch pill, Settings `ink` open (`0.67 s`) and 74-shard `burst` close (`0.52 s`; instant if `reduce` or opened `< 0.43 s`), and `theme::Ink` radial reveal (`0.57 s`). Page/panel transitions, springs, toggles, and theme reveals check `prefs.reduce` (some micro-hover fades still animate).
-- Audio cues (`feedback.rs`): `Cue::Navigate`, `Cue::Open`, `Cue::Close`, and `Cue::Enable` (sound toggle and click-to-copy IP), played when `self.sound` is enabled.
+- Audio cues (`sound.rs`): at the end of each frame `App::take_cue` plays at most one sound, only when `self.sound` is enabled. An action can set `self.cue` (copy, end process, refused shortcut); otherwise `Scene::cue` and `Preferences::cue` compare the state before and after the frame. All cues share a D major pentatonic scale, except the warnings, and pages climb it in sidebar order.
 - Accessibility: custom controls in `settings/controls.rs` expose `egui::WidgetInfo` roles/labels/states and draw visible focus outlines.
 
 ## Settings & Persistence

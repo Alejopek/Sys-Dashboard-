@@ -11,7 +11,7 @@ mod tests;
 use crate::app::{
     App, Cue, Icon, Page, age,
     apps::{Kind, Library, Shelf},
-    feedback, muted,
+    muted,
     process_icons::ProcessIcons,
     settings, shapes, spring, tr, with_alpha,
 };
@@ -165,11 +165,11 @@ impl App {
         let icons = &mut self.process_icons;
         let before = self.apps_view.open;
         let processes = self.apps_view.show(ui, library, &self.apps, icons, covered);
-        if before != self.apps_view.open && self.sound {
-            feedback::play(match (before, self.apps_view.open) {
-                (None, _) => Cue::Open,
-                (_, None) => Cue::Close,
-                _ => Cue::Navigate,
+        if before != self.apps_view.open {
+            self.cue = Some(match (before, self.apps_view.open) {
+                (None, _) => Cue::Drawer(true),
+                (_, None) => Cue::Drawer(false),
+                _ => Cue::Step(0),
             });
         }
         if let Some(i) = processes {

@@ -117,7 +117,7 @@ When changing UI, rendering, or platform interactions, verify manually:
 | Overview and hardware pages | `src/app/dashboard.rs`, `src/app/views.rs`, `src/app/views/` |
 | Process table and detail drawer | `src/app/processes.rs`, `src/app/drawer.rs` |
 | Charts, widgets, clock, icons, formatting | `src/app/charts.rs`, `src/app/widgets.rs`, `src/app/clock.rs`, `src/app/icons.rs`, `src/app/format.rs` |
-| Theme, Caelestia palette, motion, sound | `src/app/palette.rs`, `src/app/theme.rs`, `src/app/liquid.rs`, `src/app/feedback.rs` |
+| Theme, Caelestia palette, motion, sound | `src/app/palette.rs`, `src/app/theme.rs`, `src/app/liquid.rs`, `src/app/feedback.rs`, `src/app/sound.rs` |
 
 ## Troubleshooting
 

@@ -6,6 +6,7 @@ use crate::app::{
     material,
     palette::MATERIAL,
     shortcuts::{self, Shortcuts},
+    sound::Cue,
 };
 use rusqlite::{Connection, params};
 use std::cell::Cell;
@@ -213,6 +214,60 @@ impl Preferences {
             }
         }
         p
+    }
+    /// The sound of what the user changed since `old`. Values that follow a drag are silent.
+    pub(crate) fn cue(&self, old: &Self) -> Option<Cue> {
+        let switches = |p: &Self| {
+            [
+                p.auto_pause,
+                p.reduce,
+                p.opaque,
+                p.private,
+                p.readonly,
+                p.confirm,
+                p.check_updates,
+                p.gpu,
+                p.twelve,
+                p.seconds,
+                p.bits,
+                p.fahrenheit,
+            ]
+        };
+        let choices = |p: &Self| {
+            [
+                p.rate,
+                p.range,
+                p.retention,
+                p.start,
+                p.tray,
+                p.compact as usize,
+                p.english as usize,
+                p.tree as usize + 2 * p.grouped as usize,
+            ]
+        };
+        let paint = |p: &Self| {
+            (
+                p.palette,
+                p.material_variant,
+                p.material_pick,
+                p.material_custom,
+            )
+        };
+        let flags = |p: &Self| p.process_columns.count_ones() + p.process_filters.count_ones();
+        if paint(self) != paint(old) {
+            return Some(Cue::Paint);
+        }
+        let on = switches(self)
+            .into_iter()
+            .zip(switches(old))
+            .find_map(|(new, old)| (new != old).then_some(new))
+            .or_else(|| (flags(self) != flags(old)).then(|| flags(self) > flags(old)));
+        on.map(Cue::Switch).or_else(|| {
+            choices(self)
+                .into_iter()
+                .zip(choices(old))
+                .find_map(|(new, old)| (new != old).then_some(Cue::Step(new)))
+        })
     }
     /// Key, exclusive limit and field.
     fn material(&mut self) -> [(&'static str, usize, &mut usize); 4] {

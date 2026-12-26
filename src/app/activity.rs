@@ -1,8 +1,8 @@
 //! CPU and RAM on one chart, from the last minute to the last month.
 use super::{
-    Color32, Cue, Icon, Pos2, Rect, Stroke, Vec2,
+    Color32, Icon, Pos2, Rect, Stroke, Vec2,
     charts::percent_tick,
-    curve, database, egui, feedback,
+    curve, database, egui,
     history::{self, DAY, History, Point, RANGES, gap, range_name},
     muted, panel_icon, primary, purple, reveal, secondary, settings, teal, tertiary, tip, tr,
     with_alpha,
@@ -38,7 +38,6 @@ impl Activity {
         ui: &mut egui::Ui,
         db: &Connection,
         prefs: &mut settings::Preferences,
-        sound: bool,
     ) -> rusqlite::Result<()> {
         let mut result = Ok(0);
         panel_icon(
@@ -55,9 +54,6 @@ impl Activity {
                             let points = self.history.points(db, RANGES[old]).to_vec();
                             self.before = (!prefs.reduce)
                                 .then(|| (RANGES[old], points, ui.input(|i| i.time)));
-                            if sound {
-                                feedback::play(Cue::Navigate);
-                            }
                             result = database::save_value(db, "history_range", prefs.range as i64);
                             ui.ctx().request_repaint();
                         }
@@ -600,7 +596,7 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ui| activity.panel(ui, &db, prefs, false).unwrap(),
+                    |ui| activity.panel(ui, &db, prefs).unwrap(),
                 );
                 out.textures_delta.clear();
                 for primitive in ctx.tessellate(out.shapes, out.pixels_per_point) {

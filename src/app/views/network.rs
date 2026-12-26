@@ -1,7 +1,6 @@
 use super::{stat, tile};
-use crate::app::feedback::Cue;
 use crate::app::{
-    App, Icon, amber, average, blue, bytes, chart_scaled, feedback, muted, panel_icon, purple,
+    App, Cue, Icon, amber, average, blue, bytes, chart_scaled, muted, panel_icon, purple,
     secondary, speed, teal, tr,
 };
 use eframe::egui::{self, Vec2};
@@ -183,9 +182,7 @@ impl App {
                     {
                         ui.ctx()
                             .copy_text(ip.split('/').next().unwrap_or(ip).into());
-                        if self.sound {
-                            feedback::play(Cue::Enable);
-                        }
+                        self.cue = Some(Cue::Copy);
                     }
                 }
             },

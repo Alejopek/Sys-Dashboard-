@@ -5,8 +5,8 @@ use super::{
     glyphs::{self, Glyph},
 };
 use crate::app::{
-    App, Cue, Icon, amber, blue, feedback, muted, primary, purple, secondary, shapes, spring, teal,
-    tertiary, theme, tr,
+    App, Cue, Icon, amber, blue, muted, primary, purple, secondary, shapes, spring, teal, tertiary,
+    theme, tr,
     updates::{self, PACKAGE, REPOSITORY, Status, VERSION},
     with_alpha,
 };
@@ -54,9 +54,7 @@ impl App {
                 vec2(links.width(), height),
             );
             if link(ui, slot(row, i % 2, 2), glyph, title, detail, c, i == 1) {
-                if self.sound {
-                    feedback::play(Cue::Open);
-                }
+                self.cue = Some(Cue::Launch);
                 updates::open(match i {
                     0 => REPOSITORY.to_owned(),
                     1 => updates::issue(&self.diagnostics()),
@@ -190,7 +188,10 @@ impl App {
         let (resp, h) = control(ui, r, &text, None, c);
         if resp.clicked() {
             match status {
-                Status::Available(_) => updates::open(PACKAGE.to_owned()),
+                Status::Available(_) => {
+                    self.cue = Some(Cue::Launch);
+                    updates::open(PACKAGE.to_owned());
+                }
                 Status::Checking => {}
                 _ => {
                     self.updates.check(ui.ctx());
@@ -302,9 +303,7 @@ impl App {
         if resp.clicked() {
             ui.ctx().copy_text(self.diagnostics());
             self.panel.copied = Some(now);
-            if self.sound {
-                feedback::play(Cue::Enable);
-            }
+            self.cue = Some(Cue::Copy);
         }
         let done = self
             .panel

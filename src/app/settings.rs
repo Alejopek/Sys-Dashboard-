@@ -16,8 +16,8 @@ pub(crate) use timeline::{record_times, span, time_fraction};
 
 use super::{
     Action, App, Color32, Cue, Duration, Icon, Instant, Page, Pos2, ProcessSort, Rect, Stroke,
-    Vec2, amber, blue, egui, feedback, muted, paint_icon, primary, purple, secondary, spring, teal,
-    tertiary, tr, with_alpha,
+    Vec2, amber, blue, egui, muted, paint_icon, primary, purple, secondary, spring, teal, tertiary,
+    tr, with_alpha,
 };
 use controls::{button, control, gear, label, outline, slot};
 use eframe::egui::{Ui, vec2};
@@ -148,9 +148,7 @@ impl App {
         if self.panel.closing.is_some() {
             return;
         }
-        if self.sound {
-            feedback::play(Cue::Close);
-        }
+        self.cue = Some(Cue::Settings(false));
         if self.prefs.reduce
             || self
                 .panel
@@ -174,9 +172,7 @@ impl App {
         ));
         self.panel.reset = false;
         self.confirm = None;
-        if self.sound {
-            feedback::play(Cue::Open);
-        }
+        self.cue = Some(Cue::Settings(true));
     }
     pub fn settings_button(&mut self, ui: &mut Ui, open: f32) {
         ui.add_space(4.);
@@ -309,9 +305,6 @@ impl App {
                     row.command.clear();
                 }
             }
-            if self.sound && !before.1 {
-                feedback::play(Cue::Enable);
-            }
             self.save_prefs();
             if self.prefs.retention != before.0.retention
                 && let Err(e) = crate::app::database::save_value(
@@ -439,9 +432,7 @@ impl App {
                 self.panel.section = i;
                 self.panel.retention = Default::default();
                 self.panel.reset = false;
-                if self.sound {
-                    feedback::play(Cue::Navigate);
-                }
+                self.cue = Some(Cue::Step(i));
                 ui.ctx().request_repaint();
             }
         }
@@ -504,6 +495,7 @@ impl App {
                 amber(),
                 true,
             ) {
+                self.cue = Some(Cue::Clear);
                 self.prefs = Preferences::default();
                 self.panel.retention = Default::default();
                 self.sound = true;

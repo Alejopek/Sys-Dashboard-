@@ -2,76 +2,6 @@ use super::{
     App, Instant, Page, Rect, Vec2, database, egui, icons::paint_icon_on, liquid, muted, primary,
     secondary, settings, tertiary, tr, with_alpha,
 };
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
-
-#[derive(Clone, Copy)]
-pub enum Cue {
-    Navigate,
-    Open,
-    Close,
-    Enable,
-}
-
-fn tone(cue: Cue) -> Vec<u8> {
-    let (hz, end, duration) = match cue {
-        Cue::Navigate => (460., 560., 0.095),
-        Cue::Open => (520., 720., 0.135),
-        Cue::Close => (520., 385., 0.115),
-        Cue::Enable => (600., 810., 0.16),
-    };
-    let mut pcm = Vec::new();
-    for i in 0..(48000. * duration) as usize {
-        let t = i as f32 / 48000.;
-        let u = t / duration;
-        let phase = std::f32::consts::TAU * t * (hz + 0.5 * (end - hz) * u);
-        let envelope = (1. - (-t * 420.).exp()) * (1. - u).powi(3);
-        let wave = phase.sin() + 0.16 * (phase * 2.).sin() + 0.09 * (phase * 1.5).sin();
-        pcm.extend_from_slice(&((wave * envelope * 2300.) as i16).to_le_bytes());
-    }
-    pcm
-}
-
-pub fn play(cue: Cue) {
-    std::thread::spawn(move || {
-        let data = tone(cue);
-        for (player, args) in [
-            (
-                "pw-play",
-                &[
-                    "--raw",
-                    "--rate=48000",
-                    "--channels=1",
-                    "--format=s16",
-                    "--latency=20ms",
-                    "--media-role=Notification",
-                    "-",
-                ][..],
-            ),
-            (
-                "paplay",
-                &["--raw", "--rate=48000", "--channels=1", "--format=s16le"][..],
-            ),
-        ] {
-            if let Ok(mut child) = Command::new(player)
-                .args(args)
-                .stdin(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                if let Some(mut stream) = child.stdin.take() {
-                    let _ = stream.write_all(&data);
-                }
-                if child.wait().is_ok_and(|s| s.success()) {
-                    break;
-                }
-            }
-        }
-    });
-}
-
 pub fn spring(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     1. - (1. - t).powi(3) * (t * 7.6).cos()
@@ -246,9 +176,6 @@ impl App {
                 });
             if resp.clicked() {
                 self.sound = !self.sound;
-                if self.sound {
-                    play(Cue::Enable);
-                }
                 if let Err(e) = database::save_flag(&self.db, "sound", self.sound) {
                     self.error = Some(e.to_string());
                 }
@@ -357,22 +284,6 @@ mod tests {
         assert_eq!(spring(0.), 0.);
         assert!(spring(0.3) > 1.);
         assert_eq!(spring(1.), 1.);
-    }
-    #[test]
-    fn cues_are_short_and_quiet() {
-        for cue in [Cue::Navigate, Cue::Open, Cue::Close, Cue::Enable] {
-            let data = tone(cue);
-            let peak = data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|s| i16::from_le_bytes(*s).abs())
-                .max()
-                .unwrap();
-            assert!((900..3000).contains(&peak));
-            assert!(data.len() < 19200);
-            assert_eq!(&data[data.len() - 2..], &[0, 0]);
-        }
     }
 }
 

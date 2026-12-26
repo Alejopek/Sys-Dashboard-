@@ -36,6 +36,7 @@ mod settings;
 mod shapes;
 mod shell;
 mod shortcuts;
+mod sound;
 mod theme;
 pub(super) mod tray;
 mod updates;
@@ -48,7 +49,7 @@ use charts::{
 };
 use clock::clock_widget;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
-use feedback::{Cue, age, spring};
+use feedback::{age, spring};
 use format::{average, bytes, compact_bytes, format_duration, speed};
 use hardware::battery::{Battery, Flow};
 use icons::{Icon, icon, paint_icon};
@@ -61,6 +62,7 @@ use processes::{ProcessScale, process_header, process_row};
 use rusqlite::Connection;
 use sensors::{process_program, thread_count};
 use shortcuts::Action;
+use sound::Cue;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant, SystemTime},
@@ -176,6 +178,8 @@ pub(super) struct App {
     indicator: feedback::Indicator,
     sidebar_motion: liquid::SidebarMotion,
     sound: bool,
+    /// Sound asked for by an action of this frame.
+    cue: Option<Cue>,
     core_history: Vec<VecDeque<f32>>,
     latency_history: VecDeque<f32>,
     jitter_history: VecDeque<f32>,
@@ -328,6 +332,7 @@ impl App {
             drawer_motion: Default::default(),
             entered: None,
             sound,
+            cue: None,
             indicator: Default::default(),
             sidebar_motion: Default::default(),
             core_history: vec![],

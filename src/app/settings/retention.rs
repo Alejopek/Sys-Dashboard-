@@ -6,7 +6,7 @@ use super::{
 use crate::app::{
     App, Cue,
     activity::{keep_arrows, span_glyph},
-    amber, database, feedback,
+    amber, database,
     history::{DAY, RETENTION},
     muted, primary, secondary, teal, tr, with_alpha,
 };
@@ -41,6 +41,9 @@ impl App {
             self.prefs.retention = i;
             self.panel.retention.pending = None;
         } else {
+            if self.panel.retention.pending.is_none() {
+                self.cue = Some(Cue::Arm);
+            }
             self.panel.retention.pending = Some((i, doomed));
         }
     }
@@ -55,9 +58,7 @@ impl App {
         }
         self.activity.history.invalidate();
         self.panel.retention.storage = None;
-        if self.sound {
-            feedback::play(Cue::Close);
-        }
+        self.cue = Some(Cue::Clear);
     }
 
     pub(super) fn retention_card(&mut self, ui: &Ui, r: Rect) {

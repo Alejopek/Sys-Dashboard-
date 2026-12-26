@@ -7,7 +7,7 @@ use super::{
     pages,
 };
 use crate::app::{
-    App, Cue, Icon, Page, amber, blue, feedback,
+    App, Cue, Icon, Page, amber, blue,
     icons::paint_icon_on,
     muted, primary, purple, secondary, shapes,
     shortcuts::{
@@ -85,6 +85,7 @@ impl App {
                 return true;
             }
             Capture::Refused(reason) => {
+                self.cue = Some(Cue::Refuse);
                 self.panel.recorder.refused = Some((row, now, reason));
                 return true;
             }
@@ -97,9 +98,7 @@ impl App {
             changed: Some(([row, other], now)),
             ..Default::default()
         };
-        if self.sound {
-            feedback::play(Cue::Enable);
-        }
+        self.cue = Some(Cue::Key);
         self.save_prefs();
         ctx.request_repaint();
         true
@@ -172,6 +171,7 @@ impl App {
         let c = if changed { amber() } else { muted() };
         let (resp, h) = control(ui, r, title, None, c);
         if resp.clicked() && changed {
+            self.cue = Some(Cue::Clear);
             self.prefs.shortcuts = initial;
             self.panel.recorder = Recorder::default();
         }

@@ -1,7 +1,7 @@
 use super::{
-    App, Color32, Duration, Instant, Pos2, ProcessScale, Rect, Stroke, Vec2, accent, area, bytes,
-    compact_bytes, egui, format_duration, heat, liquid, muted, primary, process_history_chart,
-    purple, secondary, tertiary, tr, with_alpha,
+    App, Color32, Cue, Duration, Instant, Pos2, ProcessScale, Rect, Stroke, Vec2, accent, area,
+    bytes, compact_bytes, egui, format_duration, heat, liquid, muted, primary,
+    process_history_chart, purple, secondary, tertiary, tr, with_alpha,
 };
 
 impl App {
@@ -519,6 +519,7 @@ impl App {
                             })
                             .clicked()
                     {
+                        self.cue = Some(Cue::Switch(!active));
                         self.followed_process = (!active).then_some(row.identity());
                         self.confirm = None;
                         ui.ctx().request_repaint();
@@ -573,6 +574,7 @@ impl App {
                         {
                             self.kill_failed = None;
                             if self.prefs.confirm && !confirmed {
+                                self.cue = Some(Cue::Arm);
                                 self.confirm = Some((row.pid, row.started, Instant::now()));
                                 return;
                             }
@@ -586,8 +588,10 @@ impl App {
                                 .filter(|p| p.start_time() == row.started)
                             {
                                 if !process.kill() {
+                                    self.cue = Some(Cue::Refuse);
                                     self.kill_failed = Some(row.identity());
                                 } else {
+                                    self.cue = Some(Cue::Kill);
                                     self.process_drawer_open = false;
                                 }
                             }

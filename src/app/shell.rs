@@ -1,7 +1,7 @@
 use super::{
-    Action, App, Color32, Cue, Duration, Instant, Page, Stroke, amber, apply_egui_palette,
-    clock_widget, egui, feedback, install_palette, liquid, muted, parse_system_palette, primary,
-    reveal, secondary, settings, spring, theme, tray, with_alpha,
+    Action, App, Color32, Duration, Instant, Page, Stroke, amber, apply_egui_palette, clock_widget,
+    egui, install_palette, liquid, muted, parse_system_palette, primary, reveal, secondary,
+    settings, sound, spring, theme, tray, with_alpha,
 };
 
 /// The pause state with its current shortcut.
@@ -127,6 +127,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let drawer_before = self.process_drawer_open;
+        let before = self.entered.is_some().then(|| self.scene());
         if self.last_palette_check.elapsed() >= Duration::from_millis(500) {
             self.last_palette_check = Instant::now();
             if let Some(path) = self.palette_path.as_deref() {
@@ -269,9 +270,6 @@ impl eframe::App for App {
                     }
                 }
                 if entering {
-                    if self.entered.is_some() && self.sound {
-                        feedback::play(Cue::Navigate);
-                    }
                     self.entered = Some((self.page, Instant::now()));
                 }
                 let age = if self.prefs.reduce {
@@ -293,12 +291,9 @@ impl eframe::App for App {
         }
         self.draw_process_drawer(ui.ctx(), viewport);
         self.show_settings(&ctx);
-        if drawer_before != self.process_drawer_open && self.sound {
-            feedback::play(if self.process_drawer_open {
-                Cue::Open
-            } else {
-                Cue::Close
-            });
+        // The first frame settles the starting page, which is not a visit.
+        if let Some(cue) = before.and_then(|before| self.take_cue(&before)) {
+            sound::play(cue);
         }
     }
 }

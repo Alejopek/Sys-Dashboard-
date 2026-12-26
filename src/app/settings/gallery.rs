@@ -1,8 +1,8 @@
 //! Full-panel palette picker. The ink covers the old controls before swapping pages.
 use super::controls::center;
 use super::{
-    App, Cue, Pos2, Rect, Stroke, Ui, Vec2, control, egui, feedback, label, outline, primary,
-    secondary, slot, tertiary, tr, vec2, with_alpha,
+    App, Cue, Pos2, Rect, Stroke, Ui, Vec2, control, egui, label, outline, primary, secondary,
+    slot, tertiary, tr, vec2, with_alpha,
 };
 use crate::app::{
     Color32,
@@ -55,9 +55,7 @@ impl App {
         gallery.started = (!self.prefs.reduce).then(|| ctx.input(|i| i.time));
         self.panel.reset = false;
         self.panel.recorder = Default::default();
-        if self.sound {
-            feedback::play(Cue::Navigate);
-        }
+        self.cue = Some(Cue::Sheet(sheet.parent() == Some(gallery.from)));
         ctx.request_repaint();
     }
 

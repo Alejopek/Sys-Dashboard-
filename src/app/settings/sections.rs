@@ -266,10 +266,7 @@ impl App {
             slot(low, 0, 2),
             Icon::Sound,
             tr("Sonidos", "Sounds"),
-            tr(
-                "Al navegar y abrir paneles",
-                "When navigating or opening panels",
-            ),
+            tr("Cada acción tiene el suyo", "Every action has its own"),
             &mut self.sound,
             teal(),
         );

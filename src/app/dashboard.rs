@@ -36,10 +36,7 @@ impl App {
         ui.add_space(16.);
         self.overview_cards(ui);
         ui.add_space(16.);
-        if let Err(e) = self
-            .activity
-            .panel(ui, &self.db, &mut self.prefs, self.sound)
-        {
+        if let Err(e) = self.activity.panel(ui, &self.db, &mut self.prefs) {
             self.error = Some(e.to_string());
         }
         ui.add_space(16.);
