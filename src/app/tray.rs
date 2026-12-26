@@ -30,12 +30,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const RESIDENT_FLAG: &str = "--tray";
 const PAGE_FLAG: &str = "--page=";
 const PERIOD: Duration = Duration::from_secs(3);
+/// Firmware takes longer to answer than everything else together.
+const BATTERY_PERIOD: Duration = Duration::from_secs(30);
 
 /// The user chose Quit in the menu, so closing must not leave a resident behind.
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -71,6 +73,7 @@ impl Tray {
                     prefs,
                     paused,
                     level: Level::default(),
+                    drawn: Vec::new(),
                     battery: None,
                     actions: tx,
                     connected: shared,
@@ -102,25 +105,39 @@ impl Tray {
 /// Runs until the owner drops its `Tray`.
 fn serve(mut item: Item, updates: &Receiver<(Preferences, bool)>) {
     let mut system = sysinfo::System::new().ok();
+    let mut battery_read: Option<Instant> = None;
     let mut sample = |item: &mut Item| {
         if let Some(system) = &mut system {
             system.refresh_cpu_usage();
             system.refresh_memory();
-            item.level = Level {
+            let level = Level {
                 cpu: (system.global_cpu_usage() / 5.).round() as u8 * 5,
                 ram: (system.used_memory() * 50 / system.total_memory().max(1)) as u8 * 2,
                 used: compact_bytes(system.used_memory()),
             };
+            // The exact amount alone is not worth drawing the icon and telling the panel.
+            if (level.cpu, level.ram) != (item.level.cpu, item.level.ram)
+                || item.level.used.is_empty()
+            {
+                item.level = level;
+            }
         }
-        item.battery = Battery::read(Path::new("/sys/class/power_supply"));
+        if battery_read.is_none_or(|at| at.elapsed() >= BATTERY_PERIOD) {
+            item.battery = Battery::read(Path::new("/sys/class/power_supply"));
+            battery_read = Some(Instant::now());
+        }
     };
     sample(&mut item);
+    item.draw();
     let handle = loop {
         match item.clone().spawn() {
             Ok(handle) => break handle,
             // The panel may start later than SysDash. Keep the preferences fresh meanwhile.
             Err(_) => match updates.recv_timeout(PERIOD * 4) {
-                Ok((prefs, paused)) => (item.prefs, item.paused) = (prefs, paused),
+                Ok((prefs, paused)) => {
+                    (item.prefs, item.paused) = (prefs, paused);
+                    item.draw();
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             },
@@ -138,7 +155,11 @@ fn serve(mut item: Item, updates: &Receiver<(Preferences, bool)>) {
         }
         sample(&mut item);
         // Skip the D-Bus round trip while nothing visible changed.
-        if item.face() != before {
+        let now = item.face();
+        if now != before {
+            if (now.1, now.2, now.3) != (before.1, before.2, before.3) {
+                item.draw();
+            }
             let next = item.clone();
             if handle.update(|tray| *tray = next).is_none() {
                 break;
@@ -161,6 +182,8 @@ struct Item {
     prefs: Preferences,
     paused: bool,
     level: Level,
+    /// The icon in every size. The panel asks for it several times per change.
+    drawn: Vec<Icon>,
     battery: Option<Battery>,
     actions: Sender<Action>,
     connected: Arc<AtomicBool>,
@@ -172,6 +195,12 @@ impl Item {
     /// D-Bus calls arrive on another thread, which needs the language for `tr`.
     fn speak(&self) {
         settings::activate(self.prefs, self.paused);
+    }
+
+    fn draw(&mut self) {
+        self.drawn = [24, 48]
+            .map(|size| paint(size, &self.level, self.paused))
+            .into();
     }
 
     fn summary(&self) -> String {
@@ -289,9 +318,7 @@ impl ksni::Tray for Item {
         true
     }
     fn icon_pixmap(&self) -> Vec<Icon> {
-        [24, 48]
-            .map(|size| paint(size, &self.level, self.paused))
-            .into()
+        self.drawn.clone()
     }
     fn tool_tip(&self) -> ToolTip {
         self.speak();
@@ -491,6 +518,7 @@ mod tests {
                     ram: 60,
                     used: "9.50G".into(),
                 },
+                drawn: Vec::new(),
                 battery: None,
                 actions,
                 connected: Default::default(),
